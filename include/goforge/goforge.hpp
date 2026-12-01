@@ -16,6 +16,8 @@
 #include "goforge/web/extractors.hpp"
 #include "goforge/web/router.hpp"
 #include "goforge/web/middleware.hpp"
+#include "goforge/web/blade.hpp"
+#include "goforge/web/live.hpp"
 #include "goforge/obs/logger.hpp"
 #include "goforge/obs/metrics.hpp"
 

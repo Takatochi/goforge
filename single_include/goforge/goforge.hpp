@@ -4801,6 +4801,1670 @@ inline HandlerFunc bearer_auth(std::function<std::optional<std::string>(std::str
 
 } // namespace goforge::web::middleware
 // ---- end goforge/web/middleware.hpp ----
+// ---- begin goforge/web/blade.hpp ----
+
+/**
+ * @file blade.hpp
+ * @brief Laravel Blade-style HTML template engine (`goforge::blade`) for C++20/23.
+ *
+ * Supports:
+ * - Escaped echo `{{ expr }}` (auto XSS-escaped) and raw echo `{!! expr !!}`
+ * - Comments `{{-- ... --}}` (stripped from rendered HTML)
+ * - Expressions: dot-paths (`user.name`, `op.code`, `loop.index`), `$var` optional PHP-style prefix,
+ *   literals (`'str'`, `"str"`, numbers, `true`/`false`/`null`), `??` null-coalescing,
+ *   `!`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, parentheses `(...)`
+ * - Directives:
+ *   - `@if(expr)` / `@elseif(expr)` / `@else` / `@endif`
+ *   - `@unless(expr)` / `@endunless`
+ *   - `@isset(expr)` / `@endisset`
+ *   - `@empty(expr)` / `@endempty`
+ *   - `@foreach(items as item)` / `@foreach(items as key => item)` / `@endforeach`
+ *   - `@forelse(items as item) ... @empty ... @endforelse`
+ *   - `@selected(expr)`, `@checked(expr)`, `@disabled(expr)`
+ *   - `@extends('layouts.app')`, `@section('name') ... @endsection`, `@section('title', 'Text')`,
+ *     `@yield('name')` / `@yield('name', 'default')`, `@include('partials.card')`
+ * - Filesystem `.blade.html` loading with optional hot-reload (edit HTML without recompiling C++!)
+ *   and in-memory template registration + compiled AST caching.
+ */
+
+#include <algorithm>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+
+#include "gorun/gorun.hpp"
+
+namespace goforge::blade {
+
+class BladeError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+[[nodiscard]] inline std::string escape_html(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (char c : input) {
+        switch (c) {
+            case '&':  out += "&amp;";  break;
+            case '<':  out += "&lt;";   break;
+            case '>':  out += "&gt;";   break;
+            case '"':  out += "&quot;"; break;
+            case '\'': out += "&#39;";  break;
+            default:   out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+namespace detail {
+
+[[nodiscard]] inline std::string_view trim_sv(std::string_view sv) noexcept {
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+    return sv;
+}
+
+[[nodiscard]] inline std::string json_to_text(const Json& v) {
+    if (v.is_null()) return "";
+    if (v.is_string()) return v.get<std::string>();
+    if (v.is_boolean()) return v.get<bool>() ? "true" : "false";
+    if (v.is_number_integer()) return std::to_string(v.get<std::int64_t>());
+    if (v.is_number_unsigned()) return std::to_string(v.get<std::uint64_t>());
+    if (v.is_number_float()) {
+        std::ostringstream oss;
+        oss << v.get<double>();
+        return oss.str();
+    }
+    return v.dump();
+}
+
+[[nodiscard]] inline bool json_truthy(const Json& v) noexcept {
+    if (v.is_null()) return false;
+    if (v.is_boolean()) return v.get<bool>();
+    if (v.is_number_integer()) return v.get<std::int64_t>() != 0;
+    if (v.is_number_unsigned()) return v.get<std::uint64_t>() != 0;
+    if (v.is_number_float()) return v.get<double>() != 0.0;
+    if (v.is_string()) return !v.get_ref<const std::string&>().empty();
+    if (v.is_array() || v.is_object()) return !v.empty();
+    return false;
+}
+
+struct Scope {
+    const Json* root{nullptr};
+    std::vector<std::unordered_map<std::string, Json>> locals;
+
+    [[nodiscard]] Json resolve_path(std::string_view raw_path) const {
+        raw_path = trim_sv(raw_path);
+        if (!raw_path.empty() && raw_path.front() == '$') {
+            raw_path.remove_prefix(1);
+        }
+        if (raw_path.empty()) return nullptr;
+
+        auto dot = raw_path.find('.');
+        std::string_view head = (dot == std::string_view::npos) ? raw_path : raw_path.substr(0, dot);
+        std::string_view tail = (dot == std::string_view::npos) ? std::string_view{} : raw_path.substr(dot + 1);
+
+        const Json* cur = nullptr;
+        for (auto it = locals.rbegin(); it != locals.rend(); ++it) {
+            auto found = it->find(std::string(head));
+            if (found != it->end()) {
+                cur = &found->second;
+                break;
+            }
+        }
+        if (!cur && root && root->is_object()) {
+            auto found = root->find(std::string(head));
+            if (found != root->end()) {
+                cur = &(*found);
+            }
+        }
+        if (!cur) return nullptr;
+
+        while (!tail.empty()) {
+            auto next_dot = tail.find('.');
+            std::string_view seg = (next_dot == std::string_view::npos) ? tail : tail.substr(0, next_dot);
+            tail = (next_dot == std::string_view::npos) ? std::string_view{} : tail.substr(next_dot + 1);
+
+            if (cur->is_object()) {
+                auto f = cur->find(std::string(seg));
+                if (f == cur->end()) return nullptr;
+                cur = &(*f);
+            } else if (cur->is_array()) {
+                try {
+                    const std::size_t idx = static_cast<std::size_t>(std::stoull(std::string(seg)));
+                    if (idx >= cur->size()) return nullptr;
+                    cur = &((*cur)[idx]);
+                } catch (...) {
+                    return nullptr;
+                }
+            } else {
+                return nullptr;
+            }
+        }
+        return *cur;
+    }
+};
+
+// Recursive-descent expression evaluator for Blade expressions
+class ExprEval {
+    std::string_view s_;
+    std::size_t pos_{0};
+    const Scope& scope_;
+
+    void skip_ws() noexcept {
+        while (pos_ < s_.size() && std::isspace(static_cast<unsigned char>(s_[pos_]))) ++pos_;
+    }
+
+    bool match(std::string_view tok) noexcept {
+        skip_ws();
+        if (s_.substr(pos_).starts_with(tok)) {
+            pos_ += tok.size();
+            return true;
+        }
+        return false;
+    }
+
+    static bool is_ident_char(char c) noexcept {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '$';
+    }
+
+    Json parse_coalesce() {
+        Json lhs = parse_or();
+        while (match("??")) {
+            Json rhs = parse_or();
+            if (lhs.is_null() || (lhs.is_string() && lhs.get_ref<const std::string&>().empty())) {
+                lhs = std::move(rhs);
+            }
+        }
+        return lhs;
+    }
+
+    Json parse_or() {
+        Json lhs = parse_and();
+        while (match("||")) {
+            Json rhs = parse_and();
+            lhs = json_truthy(lhs) || json_truthy(rhs);
+        }
+        return lhs;
+    }
+
+    Json parse_and() {
+        Json lhs = parse_equality();
+        while (match("&&")) {
+            Json rhs = parse_equality();
+            lhs = json_truthy(lhs) && json_truthy(rhs);
+        }
+        return lhs;
+    }
+
+    static double to_num(const Json& v) noexcept {
+        if (v.is_number()) return v.get<double>();
+        if (v.is_boolean()) return v.get<bool>() ? 1.0 : 0.0;
+        if (v.is_string()) {
+            try { return std::stod(v.get_ref<const std::string&>()); } catch (...) { return 0.0; }
+        }
+        return 0.0;
+    }
+
+    Json parse_equality() {
+        Json lhs = parse_compare();
+        for (;;) {
+            if (match("==")) {
+                Json rhs = parse_compare();
+                if (lhs.is_number() && rhs.is_number()) lhs = (to_num(lhs) == to_num(rhs));
+                else lhs = (lhs == rhs);
+            } else if (match("!=")) {
+                Json rhs = parse_compare();
+                if (lhs.is_number() && rhs.is_number()) lhs = (to_num(lhs) != to_num(rhs));
+                else lhs = (lhs != rhs);
+            } else {
+                break;
+            }
+        }
+        return lhs;
+    }
+
+    Json parse_compare() {
+        Json lhs = parse_unary();
+        for (;;) {
+            if (match("<="))      { Json rhs = parse_unary(); lhs = (to_num(lhs) <= to_num(rhs)); }
+            else if (match(">=")) { Json rhs = parse_unary(); lhs = (to_num(lhs) >= to_num(rhs)); }
+            else if (match("<"))  { Json rhs = parse_unary(); lhs = (to_num(lhs) <  to_num(rhs)); }
+            else if (match(">"))  { Json rhs = parse_unary(); lhs = (to_num(lhs) >  to_num(rhs)); }
+            else break;
+        }
+        return lhs;
+    }
+
+    Json parse_unary() {
+        skip_ws();
+        if (pos_ < s_.size() && s_[pos_] == '!' && !(pos_ + 1 < s_.size() && s_[pos_ + 1] == '=')) {
+            ++pos_;
+            return !json_truthy(parse_unary());
+        }
+        return parse_primary();
+    }
+
+    Json parse_primary() {
+        skip_ws();
+        if (pos_ >= s_.size()) return nullptr;
+
+        if (s_[pos_] == '(') {
+            ++pos_;
+            Json v = parse_coalesce();
+            (void)match(")");
+            return v;
+        }
+
+        if (s_[pos_] == '\'' || s_[pos_] == '"') {
+            const char q = s_[pos_++];
+            std::string out;
+            while (pos_ < s_.size() && s_[pos_] != q) {
+                if (s_[pos_] == '\\' && pos_ + 1 < s_.size()) {
+                    ++pos_;
+                    out.push_back(s_[pos_++]);
+                } else {
+                    out.push_back(s_[pos_++]);
+                }
+            }
+            if (pos_ < s_.size() && s_[pos_] == q) ++pos_;
+            return out;
+        }
+
+        if (std::isdigit(static_cast<unsigned char>(s_[pos_])) ||
+            (s_[pos_] == '-' && pos_ + 1 < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_ + 1])))) {
+            std::size_t start = pos_;
+            if (s_[pos_] == '-') ++pos_;
+            bool is_float = false;
+            while (pos_ < s_.size() && (std::isdigit(static_cast<unsigned char>(s_[pos_])) || s_[pos_] == '.')) {
+                if (s_[pos_] == '.') is_float = true;
+                ++pos_;
+            }
+            std::string tok(s_.substr(start, pos_ - start));
+            try {
+                if (is_float) return std::stod(tok);
+                return static_cast<std::int64_t>(std::stoll(tok));
+            } catch (...) {
+                return 0;
+            }
+        }
+
+        std::size_t start = pos_;
+        while (pos_ < s_.size() && is_ident_char(s_[pos_])) ++pos_;
+        std::string_view ident = s_.substr(start, pos_ - start);
+        if (ident == "true") return true;
+        if (ident == "false") return false;
+        if (ident == "null") return nullptr;
+        return scope_.resolve_path(ident);
+    }
+
+public:
+    ExprEval(std::string_view expr, const Scope& scope) : s_(expr), scope_(scope) {}
+
+    [[nodiscard]] Json eval() {
+        return parse_coalesce();
+    }
+};
+
+[[nodiscard]] inline Json eval_expr(std::string_view expr, const Scope& scope) {
+    return ExprEval(expr, scope).eval();
+}
+
+// ============================================================================
+// Blade AST Nodes & Parser
+// ============================================================================
+
+struct Node;
+using NodeList = std::vector<std::shared_ptr<Node>>;
+
+enum class NodeKind : std::uint8_t {
+    Text,
+    EchoEscaped,
+    EchoRaw,
+    If,
+    Unless,
+    Isset,
+    EmptyCheck,
+    Foreach,
+    AttrBool,
+    Extends,
+    SectionInline,
+    SectionBlock,
+    Yield,
+    Include
+};
+
+struct IfBranch {
+    std::string cond;
+    NodeList body;
+};
+
+struct Node {
+    NodeKind kind{NodeKind::Text};
+    std::string text;
+    std::string expr;
+    std::string arg2;
+    std::string key_var;
+    std::string val_var;
+    std::vector<IfBranch> branches;
+    NodeList body;
+    NodeList else_body;
+};
+
+struct Token {
+    enum class Kind : std::uint8_t { Text, EchoEscaped, EchoRaw, Directive };
+    Kind kind{Kind::Text};
+    std::string name;
+    std::string arg;
+};
+
+[[nodiscard]] inline std::pair<std::string, std::size_t> read_balanced_parens(std::string_view src, std::size_t open_pos) {
+    std::size_t i = open_pos + 1;
+    int depth = 1;
+    char quote = 0;
+    while (i < src.size() && depth > 0) {
+        char c = src[i];
+        if (quote) {
+            if (c == '\\' && i + 1 < src.size()) {
+                i += 2;
+                continue;
+            }
+            if (c == quote) quote = 0;
+        } else {
+            if (c == '\'' || c == '"') quote = c;
+            else if (c == '(') ++depth;
+            else if (c == ')') --depth;
+        }
+        ++i;
+    }
+    if (depth != 0) {
+        throw BladeError("Unclosed '(' in Blade directive");
+    }
+    return {std::string(src.substr(open_pos + 1, i - open_pos - 2)), i};
+}
+
+[[nodiscard]] inline bool is_known_directive(std::string_view name) noexcept {
+    static constexpr std::string_view kDirs[] = {
+        "if", "elseif", "else", "endif",
+        "unless", "endunless",
+        "isset", "endisset",
+        "empty", "endempty",
+        "foreach", "endforeach",
+        "forelse", "endforelse",
+        "selected", "checked", "disabled",
+        "extends", "section", "endsection", "yield", "include"
+    };
+    for (auto d : kDirs) {
+        if (d == name) return true;
+    }
+    return false;
+}
+
+[[nodiscard]] inline std::vector<Token> tokenize(std::string_view src) {
+    std::vector<Token> out;
+    std::string text_acc;
+
+    auto flush_text = [&]() {
+        if (!text_acc.empty()) {
+            out.push_back(Token{Token::Kind::Text, {}, std::move(text_acc)});
+            text_acc.clear();
+        }
+    };
+
+    std::size_t i = 0;
+    while (i < src.size()) {
+        // Escaped Blade markers: @@if or @{{
+        if (src[i] == '@' && i + 1 < src.size() && (src[i + 1] == '@' || src[i + 1] == '{')) {
+            text_acc.push_back(src[i + 1]);
+            i += 2;
+            continue;
+        }
+
+        // Blade Comment: {{-- ... --}}
+        if (src.substr(i).starts_with("{{--")) {
+            auto end = src.find("--}}", i + 4);
+            if (end == std::string_view::npos) throw BladeError("Unclosed Blade comment {{--");
+            i = end + 4;
+            continue;
+        }
+
+        // Raw Echo: {!! expr !!}
+        if (src.substr(i).starts_with("{!!")) {
+            auto end = src.find("!!}", i + 3);
+            if (end == std::string_view::npos) throw BladeError("Unclosed raw echo {!!");
+            flush_text();
+            out.push_back(Token{Token::Kind::EchoRaw, {}, std::string(trim_sv(src.substr(i + 3, end - (i + 3))))});
+            i = end + 3;
+            continue;
+        }
+
+        // Escaped Echo: {{ expr }}
+        if (src.substr(i).starts_with("{{")) {
+            auto end = src.find("}}", i + 2);
+            if (end == std::string_view::npos) throw BladeError("Unclosed echo {{");
+            flush_text();
+            out.push_back(Token{Token::Kind::EchoEscaped, {}, std::string(trim_sv(src.substr(i + 2, end - (i + 2))))});
+            i = end + 2;
+            continue;
+        }
+
+        // Directive: @name or @name(...)
+        if (src[i] == '@' && i + 1 < src.size() && std::isalpha(static_cast<unsigned char>(src[i + 1]))) {
+            const bool prev_is_ident = (i > 0) && (std::isalnum(static_cast<unsigned char>(src[i - 1])) || src[i - 1] == '_' || src[i - 1] == '.');
+            std::size_t name_end = i + 1;
+            while (name_end < src.size() && (std::isalnum(static_cast<unsigned char>(src[name_end])) || src[name_end] == '_')) ++name_end;
+            std::string_view dname = src.substr(i + 1, name_end - (i + 1));
+            // Avoid matching email addresses like buyer@company.com or support@empty.com,
+            // while still allowing inline Blade like class="btn @if(ok)active@endif"
+            const bool looks_like_email = prev_is_ident && name_end < src.size() && (src[name_end] == '.' || src[name_end] == '-');
+            if (!looks_like_email && is_known_directive(dname)) {
+                flush_text();
+                std::size_t after = name_end;
+                std::size_t ws = after;
+                while (ws < src.size() && (src[ws] == ' ' || src[ws] == '\t')) ++ws;
+                std::string arg;
+                if (ws < src.size() && src[ws] == '(') {
+                    auto [parsed_arg, next_pos] = read_balanced_parens(src, ws);
+                    arg = std::move(parsed_arg);
+                    after = next_pos;
+                }
+                // Strip trailing single newline after standalone block directives for clean HTML
+                if (dname != "selected" && dname != "checked" && dname != "disabled" && dname != "yield" && dname != "include") {
+                    if (after < src.size() && src[after] == '\r') ++after;
+                    if (after < src.size() && src[after] == '\n') ++after;
+                }
+                out.push_back(Token{Token::Kind::Directive, std::string(dname), std::move(arg)});
+                i = after;
+                continue;
+            }
+        }
+
+        text_acc.push_back(src[i++]);
+    }
+    flush_text();
+    return out;
+}
+
+[[nodiscard]] inline std::pair<std::string, std::optional<std::string>> split_two_args(std::string_view raw) {
+    int depth = 0;
+    char quote = 0;
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        char c = raw[i];
+        if (quote) {
+            if (c == '\\' && i + 1 < raw.size()) { ++i; continue; }
+            if (c == quote) quote = 0;
+        } else {
+            if (c == '\'' || c == '"') quote = c;
+            else if (c == '(') ++depth;
+            else if (c == ')') --depth;
+            else if (c == ',' && depth == 0) {
+                return {std::string(trim_sv(raw.substr(0, i))), std::string(trim_sv(raw.substr(i + 1)))};
+            }
+        }
+    }
+    return {std::string(trim_sv(raw)), std::nullopt};
+}
+
+[[nodiscard]] inline std::string unquote_literal(std::string_view sv) {
+    sv = trim_sv(sv);
+    if (sv.size() >= 2 && ((sv.front() == '\'' && sv.back() == '\'') || (sv.front() == '"' && sv.back() == '"'))) {
+        return std::string(sv.substr(1, sv.size() - 2));
+    }
+    return std::string(sv);
+}
+
+class Parser {
+    const std::vector<Token>& toks_;
+    std::size_t pos_{0};
+
+    [[nodiscard]] bool at_end() const noexcept { return pos_ >= toks_.size(); }
+    [[nodiscard]] const Token& peek() const { return toks_[pos_]; }
+    const Token& advance() { return toks_[pos_++]; }
+
+    [[nodiscard]] bool is_stop(const std::vector<std::string_view>& stops) const {
+        if (at_end() || peek().kind != Token::Kind::Directive) return false;
+        for (auto s : stops) {
+            if (peek().name == s) return true;
+        }
+        return false;
+    }
+
+    static void parse_foreach_header(std::string_view raw, std::string& coll, std::string& key_var, std::string& val_var) {
+        auto as_pos = raw.find(" as ");
+        if (as_pos == std::string_view::npos) {
+            throw BladeError("Invalid @foreach/@forelse syntax (expected 'items as item'): " + std::string(raw));
+        }
+        coll = std::string(trim_sv(raw.substr(0, as_pos)));
+        std::string_view rhs = trim_sv(raw.substr(as_pos + 4));
+        auto arrow = rhs.find("=>");
+        if (arrow != std::string_view::npos) {
+            key_var = std::string(trim_sv(rhs.substr(0, arrow)));
+            val_var = std::string(trim_sv(rhs.substr(arrow + 2)));
+        } else {
+            key_var.clear();
+            val_var = std::string(rhs);
+        }
+        if (!key_var.empty() && key_var.front() == '$') key_var.erase(0, 1);
+        if (!val_var.empty() && val_var.front() == '$') val_var.erase(0, 1);
+    }
+
+public:
+    explicit Parser(const std::vector<Token>& toks) : toks_(toks) {}
+
+    NodeList parse_until(const std::vector<std::string_view>& stops) {
+        NodeList nodes;
+        while (!at_end() && !is_stop(stops)) {
+            const Token t = advance();
+            if (t.kind == Token::Kind::Text) {
+                auto n = std::make_shared<Node>();
+                n->kind = NodeKind::Text;
+                n->text = t.arg;
+                nodes.push_back(std::move(n));
+                continue;
+            }
+            if (t.kind == Token::Kind::EchoEscaped || t.kind == Token::Kind::EchoRaw) {
+                auto n = std::make_shared<Node>();
+                n->kind = (t.kind == Token::Kind::EchoEscaped) ? NodeKind::EchoEscaped : NodeKind::EchoRaw;
+                n->expr = t.arg;
+                nodes.push_back(std::move(n));
+                continue;
+            }
+
+            // Directive handling
+            if (t.name == "if") {
+                auto n = std::make_shared<Node>();
+                n->kind = NodeKind::If;
+                n->branches.push_back(IfBranch{t.arg, parse_until({"elseif", "else", "endif"})});
+                while (!at_end() && peek().kind == Token::Kind::Directive && peek().name == "elseif") {
+                    Token ei = advance();
+                    n->branches.push_back(IfBranch{ei.arg, parse_until({"elseif", "else", "endif"})});
+                }
+                if (!at_end() && peek().kind == Token::Kind::Directive && peek().name == "else") {
+                    advance();
+                    n->else_body = parse_until({"endif"});
+                }
+                if (at_end() || peek().name != "endif") throw BladeError("Missing @endif");
+                advance();
+                nodes.push_back(std::move(n));
+            } else if (t.name == "unless") {
+                auto n = std::make_shared<Node>();
+                n->kind = NodeKind::Unless;
+                n->expr = t.arg;
+                n->body = parse_until({"endunless"});
+                if (at_end() || peek().name != "endunless") throw BladeError("Missing @endunless");
+                advance();
+                nodes.push_back(std::move(n));
+            } else if (t.name == "isset") {
+                auto n = std::make_shared<Node>();
+                n->kind = NodeKind::Isset;
+                n->expr = t.arg;
+                n->body = parse_until({"endisset"});
+                if (at_end() || peek().name != "endisset") throw BladeError("Missing @endisset");
+                advance();
+                nodes.push_back(std::move(n));
+            } else if (t.name == "empty" && !t.arg.empty()) {
+                auto n = std::make_shared<Node>();
+                n->kind = NodeKind::EmptyCheck;
+                n->expr = t.arg;
+                n->body = parse_until({"endempty"});
+                if (at_end() || peek().name != "endempty") throw BladeError("Missing @endempty");
+                advance();
+                nodes.push_back(std::move(n));
+            } else if (t.name == "foreach" || t.name == "forelse") {
+                const bool is_forelse = (t.name == "forelse");
+                const std::string_view end_tok = is_forelse ? "endforelse" : "endforeach";
+                auto n = std::make_shared<Node>();
+                n->kind = NodeKind::Foreach;
+                parse_foreach_header(t.arg, n->expr, n->key_var, n->val_var);
+                n->body = parse_until({"empty", end_tok});
+                if (!at_end() && peek().kind == Token::Kind::Directive && peek().name == "empty" && peek().arg.empty()) {
+                    advance();
+                    n->else_body = parse_until({end_tok});
+                }
+                if (at_end() || peek().name != end_tok) throw BladeError("Missing @" + std::string(end_tok));
+                advance();
+                nodes.push_back(std::move(n));
+            } else if (t.name == "selected" || t.name == "checked" || t.name == "disabled") {
+                auto n = std::make_shared<Node>();
+                n->kind = NodeKind::AttrBool;
+                n->text = t.name;
+                n->expr = t.arg;
+                nodes.push_back(std::move(n));
+            } else if (t.name == "extends") {
+                auto n = std::make_shared<Node>();
+                n->kind = NodeKind::Extends;
+                n->text = unquote_literal(t.arg);
+                nodes.push_back(std::move(n));
+            } else if (t.name == "section") {
+                auto [sec_name, inline_val] = split_two_args(t.arg);
+                auto n = std::make_shared<Node>();
+                n->text = unquote_literal(sec_name);
+                if (inline_val.has_value()) {
+                    n->kind = NodeKind::SectionInline;
+                    n->expr = *inline_val;
+                } else {
+                    n->kind = NodeKind::SectionBlock;
+                    n->body = parse_until({"endsection"});
+                    if (at_end() || peek().name != "endsection") throw BladeError("Missing @endsection");
+                    advance();
+                }
+                nodes.push_back(std::move(n));
+            } else if (t.name == "yield") {
+                auto [sec_name, def_val] = split_two_args(t.arg);
+                auto n = std::make_shared<Node>();
+                n->kind = NodeKind::Yield;
+                n->text = unquote_literal(sec_name);
+                if (def_val.has_value()) n->arg2 = unquote_literal(*def_val);
+                nodes.push_back(std::move(n));
+            } else if (t.name == "include") {
+                auto [tpl_name, _] = split_two_args(t.arg);
+                auto n = std::make_shared<Node>();
+                n->kind = NodeKind::Include;
+                n->text = unquote_literal(tpl_name);
+                nodes.push_back(std::move(n));
+            } else {
+                throw BladeError("Unexpected Blade directive: @" + t.name);
+            }
+        }
+        return nodes;
+    }
+};
+
+} // namespace detail
+
+struct BladeTemplate {
+    detail::NodeList ast;
+    std::string extends_name;
+};
+
+/**
+ * @class BladeEngine
+ * @brief Compiled Laravel Blade-style template engine with layout inheritance (`@extends`/`@section`/`@yield`),
+ *        partials (`@include`), in-memory registration, and optional filesystem `.blade.html` hot-reload.
+ */
+class BladeEngine {
+    struct CachedEntry {
+        BladeTemplate compiled;
+        std::filesystem::file_time_type mtime{};
+        bool from_file{false};
+    };
+
+    std::filesystem::path views_dir_;
+    bool hot_reload_{false};
+    mutable gorun::Mutex mtx_;
+    mutable std::unordered_map<std::string, CachedEntry> cache_;
+
+    [[nodiscard]] static BladeTemplate compile_source(std::string_view src) {
+        auto toks = detail::tokenize(src);
+        detail::Parser parser(toks);
+        BladeTemplate tpl;
+        tpl.ast = parser.parse_until({});
+        for (const auto& n : tpl.ast) {
+            if (n->kind == detail::NodeKind::Extends) {
+                tpl.extends_name = n->text;
+                break;
+            }
+        }
+        return tpl;
+    }
+
+    [[nodiscard]] std::filesystem::path resolve_template_path(std::string_view name) const {
+        std::string rel(name);
+        std::replace(rel.begin(), rel.end(), '.', '/');
+        if (!rel.ends_with(".blade.html") && !rel.ends_with(".html")) {
+            rel += ".blade.html";
+        }
+        return views_dir_ / rel;
+    }
+
+    [[nodiscard]] BladeTemplate load_template(const std::string& name) const {
+        std::lock_guard<gorun::Mutex> lk(mtx_);
+        auto it = cache_.find(name);
+        if (it != cache_.end()) {
+            if (!it->second.from_file || !hot_reload_) {
+                return it->second.compiled;
+            }
+            const auto path = resolve_template_path(name);
+            std::error_code ec;
+            auto cur_mtime = std::filesystem::last_write_time(path, ec);
+            if (!ec && cur_mtime == it->second.mtime) {
+                return it->second.compiled;
+            }
+        }
+
+        if (views_dir_.empty()) {
+            throw BladeError("Blade template not found: " + name);
+        }
+        const auto path = resolve_template_path(name);
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs) {
+            throw BladeError("Blade template file not found: " + path.string());
+        }
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
+        BladeTemplate compiled = compile_source(oss.str());
+        std::error_code ec;
+        auto mtime = std::filesystem::last_write_time(path, ec);
+        cache_[name] = CachedEntry{compiled, mtime, true};
+        return compiled;
+    }
+
+    void render_nodes(const detail::NodeList& nodes,
+                      detail::Scope& scope,
+                      std::unordered_map<std::string, std::string>& sections,
+                      std::string& out,
+                      int include_depth) const {
+        if (include_depth > 16) {
+            throw BladeError("Blade @include/@extends recursion limit exceeded");
+        }
+        for (const auto& n : nodes) {
+            switch (n->kind) {
+                case detail::NodeKind::Text:
+                    out.append(n->text);
+                    break;
+                case detail::NodeKind::EchoEscaped:
+                    out.append(escape_html(detail::json_to_text(detail::eval_expr(n->expr, scope))));
+                    break;
+                case detail::NodeKind::EchoRaw:
+                    out.append(detail::json_to_text(detail::eval_expr(n->expr, scope)));
+                    break;
+                case detail::NodeKind::If: {
+                    bool matched = false;
+                    for (const auto& br : n->branches) {
+                        if (detail::json_truthy(detail::eval_expr(br.cond, scope))) {
+                            render_nodes(br.body, scope, sections, out, include_depth);
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (!matched) {
+                        render_nodes(n->else_body, scope, sections, out, include_depth);
+                    }
+                    break;
+                }
+                case detail::NodeKind::Unless:
+                    if (!detail::json_truthy(detail::eval_expr(n->expr, scope))) {
+                        render_nodes(n->body, scope, sections, out, include_depth);
+                    }
+                    break;
+                case detail::NodeKind::Isset: {
+                    Json v = detail::eval_expr(n->expr, scope);
+                    if (!v.is_null()) {
+                        render_nodes(n->body, scope, sections, out, include_depth);
+                    }
+                    break;
+                }
+                case detail::NodeKind::EmptyCheck: {
+                    Json v = detail::eval_expr(n->expr, scope);
+                    if (!detail::json_truthy(v)) {
+                        render_nodes(n->body, scope, sections, out, include_depth);
+                    }
+                    break;
+                }
+                case detail::NodeKind::Foreach: {
+                    Json coll = detail::eval_expr(n->expr, scope);
+                    if (coll.is_array() && !coll.empty()) {
+                        const std::size_t total = coll.size();
+                        for (std::size_t idx = 0; idx < total; ++idx) {
+                            std::unordered_map<std::string, Json> frame;
+                            frame[n->val_var] = coll[idx];
+                            if (!n->key_var.empty()) frame[n->key_var] = static_cast<std::int64_t>(idx);
+                            frame["loop"] = Json{
+                                {"index", static_cast<std::int64_t>(idx)},
+                                {"iteration", static_cast<std::int64_t>(idx + 1)},
+                                {"first", idx == 0},
+                                {"last", idx + 1 == total},
+                                {"count", static_cast<std::int64_t>(total)}
+                            };
+                            scope.locals.push_back(std::move(frame));
+                            render_nodes(n->body, scope, sections, out, include_depth);
+                            scope.locals.pop_back();
+                        }
+                    } else if (coll.is_object() && !coll.empty()) {
+                        const std::size_t total = coll.size();
+                        std::size_t idx = 0;
+                        for (auto it = coll.begin(); it != coll.end(); ++it, ++idx) {
+                            std::unordered_map<std::string, Json> frame;
+                            frame[n->val_var] = it.value();
+                            if (!n->key_var.empty()) frame[n->key_var] = it.key();
+                            frame["loop"] = Json{
+                                {"index", static_cast<std::int64_t>(idx)},
+                                {"iteration", static_cast<std::int64_t>(idx + 1)},
+                                {"first", idx == 0},
+                                {"last", idx + 1 == total},
+                                {"count", static_cast<std::int64_t>(total)}
+                            };
+                            scope.locals.push_back(std::move(frame));
+                            render_nodes(n->body, scope, sections, out, include_depth);
+                            scope.locals.pop_back();
+                        }
+                    } else {
+                        render_nodes(n->else_body, scope, sections, out, include_depth);
+                    }
+                    break;
+                }
+                case detail::NodeKind::AttrBool:
+                    if (detail::json_truthy(detail::eval_expr(n->expr, scope))) {
+                        out.append(n->text);
+                    }
+                    break;
+                case detail::NodeKind::Extends:
+                    break;
+                case detail::NodeKind::SectionInline:
+                    sections[n->text] = detail::json_to_text(detail::eval_expr(n->expr, scope));
+                    break;
+                case detail::NodeKind::SectionBlock: {
+                    std::string sec_buf;
+                    render_nodes(n->body, scope, sections, sec_buf, include_depth);
+                    sections[n->text] = std::move(sec_buf);
+                    break;
+                }
+                case detail::NodeKind::Yield: {
+                    auto it = sections.find(n->text);
+                    if (it != sections.end()) out.append(it->second);
+                    else out.append(n->arg2);
+                    break;
+                }
+                case detail::NodeKind::Include: {
+                    auto sub = load_template(n->text);
+                    render_nodes(sub.ast, scope, sections, out, include_depth + 1);
+                    break;
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] std::string render_template_obj(const BladeTemplate& tpl, const Json& data) const {
+        detail::Scope scope{&data, {}};
+        std::unordered_map<std::string, std::string> sections;
+        std::string out;
+        out.reserve(2048);
+
+        if (!tpl.extends_name.empty()) {
+            // Evaluate child sections first, then render parent layout
+            std::string discard;
+            render_nodes(tpl.ast, scope, sections, discard, 0);
+            auto parent = load_template(tpl.extends_name);
+            render_nodes(parent.ast, scope, sections, out, 1);
+            return out;
+        }
+        render_nodes(tpl.ast, scope, sections, out, 0);
+        return out;
+    }
+
+public:
+    explicit BladeEngine(std::filesystem::path views_dir = {}, bool hot_reload = false)
+        : views_dir_(std::move(views_dir)), hot_reload_(hot_reload) {}
+
+    void set_views_dir(std::filesystem::path dir, bool hot_reload = false) {
+        std::lock_guard<gorun::Mutex> lk(mtx_);
+        views_dir_ = std::move(dir);
+        hot_reload_ = hot_reload;
+    }
+
+    /// Registers and pre-compiles an in-memory Blade template by name (e.g. `"dashboard"` or `"layouts.app"`).
+    void add_template(std::string name, std::string_view source) {
+        BladeTemplate compiled = compile_source(source);
+        std::lock_guard<gorun::Mutex> lk(mtx_);
+        cache_[std::move(name)] = CachedEntry{std::move(compiled), {}, false};
+    }
+
+    /// Renders a registered or filesystem `.blade.html` template with `data`.
+    [[nodiscard]] std::string render(const std::string& name, const Json& data = Json::object()) const {
+        return render_template_obj(load_template(name), data);
+    }
+
+    /// Compiles and renders an inline Blade string directly (ideal for one-off views or Live components).
+    [[nodiscard]] std::string render_string(std::string_view blade_source, const Json& data = Json::object()) const {
+        return render_template_obj(compile_source(blade_source), data);
+    }
+};
+
+} // namespace goforge::blade
+// ---- end goforge/web/blade.hpp ----
+// ---- begin goforge/web/live.hpp ----
+
+/**
+ * @file live.hpp
+ * @brief Livewire / Blazor-style Server-Driven Reactive HTML Component Engine (`goforge::live`)
+ *        for C++20/23.
+ *
+ * Features:
+ * - Zero Node.js / Zero npm / Zero manual `fetch()` boilerplate — write stateful UI in C++20.
+ * - XSS-safe `HtmlBuilder` with automatic HTML & attribute escaping (`text()`, `attr()`, `raw()`).
+ * - Declarative reactive attributes (`gf-click`, `gf-change`, `gf-submit`, `gf-model`, `gf-poll`,
+ *   `gf-arg-*`) handled by a built-in ~3 KB DOM-morphing runtime served at `/__goforge/live.js`.
+ * - In-place DOM morphing preserves input focus, cursor position, and scroll state.
+ * - Per-tab server component sessions synchronized via `gorun::Mutex` with automatic TTL eviction.
+ */
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <initializer_list>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <random>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+
+
+
+
+#include "gorun/gorun.hpp"
+
+namespace goforge::live {
+
+// ============================================================================
+// XSS-Safe HTML Escaping & Fluent Server-Side HTML Builder (`HtmlBuilder`)
+// ============================================================================
+
+[[nodiscard]] inline std::string escape_html(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (char c : input) {
+        switch (c) {
+            case '&':  out += "&amp;";  break;
+            case '<':  out += "&lt;";   break;
+            case '>':  out += "&gt;";   break;
+            case '"':  out += "&quot;"; break;
+            case '\'': out += "&#39;";  break;
+            default:   out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+class HtmlBuilder;
+
+/**
+ * @class TagBuilder
+ * @brief Fluent RAII HTML element builder supporting `gf-*` reactive directives and auto-escaping.
+ */
+class TagBuilder {
+    std::string& out_;
+    std::string tag_;
+    bool void_elem_{false};
+    bool opened_{false};
+    bool closed_{false};
+
+    void ensure_open() {
+        if (!opened_) {
+            out_.push_back('>');
+            opened_ = true;
+        }
+    }
+
+public:
+    TagBuilder(std::string& out, std::string_view tag, bool void_elem = false)
+        : out_(out), tag_(tag), void_elem_(void_elem) {
+        out_.push_back('<');
+        out_.append(tag_);
+    }
+
+    TagBuilder(const TagBuilder&) = delete;
+    TagBuilder& operator=(const TagBuilder&) = delete;
+
+    ~TagBuilder() {
+        finish();
+    }
+
+    TagBuilder& attr(std::string_view name, std::string_view value) {
+        out_.push_back(' ');
+        out_.append(name);
+        out_ += "=\"";
+        out_.append(escape_html(value));
+        out_.push_back('"');
+        return *this;
+    }
+
+    TagBuilder& bool_attr(std::string_view name, bool enabled) {
+        if (enabled) {
+            out_.push_back(' ');
+            out_.append(name);
+        }
+        return *this;
+    }
+
+    TagBuilder& id(std::string_view v) { return attr("id", v); }
+    TagBuilder& cls(std::string_view v) { return attr("class", v); }
+    TagBuilder& style(std::string_view v) { return attr("style", v); }
+    TagBuilder& type(std::string_view v) { return attr("type", v); }
+    TagBuilder& name(std::string_view v) { return attr("name", v); }
+    TagBuilder& value(std::string_view v) { return attr("value", v); }
+    TagBuilder& placeholder(std::string_view v) { return attr("placeholder", v); }
+    TagBuilder& href(std::string_view v) { return attr("href", v); }
+    TagBuilder& target(std::string_view v) { return attr("target", v); }
+
+    /// Binds a click event to a server-side `Component::on_event(action)` handler (`gf-click`).
+    TagBuilder& on_click(std::string_view action,
+                         std::initializer_list<std::pair<std::string_view, std::string_view>> args = {}) {
+        attr("gf-click", action);
+        for (const auto& [k, v] : args) {
+            attr("gf-arg-" + std::string(k), v);
+        }
+        return *this;
+    }
+
+    /// Binds a single argument onto an action element (`gf-arg-<key>`).
+    TagBuilder& arg(std::string_view key, std::string_view val) {
+        return attr("gf-arg-" + std::string(key), val);
+    }
+
+    /// Binds a `<form>` submit event to a server-side action (`gf-submit`), auto-serializing inputs.
+    TagBuilder& on_submit(std::string_view action) {
+        return attr("gf-submit", action);
+    }
+
+    /// Binds an `<input>` / `<select>` change event to a server-side action (`gf-change`).
+    TagBuilder& on_change(std::string_view action) {
+        return attr("gf-change", action);
+    }
+
+    /// Two-way live state binding for form controls (`gf-model`).
+    TagBuilder& model(std::string_view field_name) {
+        attr("name", field_name);
+        return attr("gf-model", field_name);
+    }
+
+    /// Enables automatic reactive polling of the component every `interval_ms` milliseconds (`gf-poll`).
+    TagBuilder& poll(std::uint32_t interval_ms) {
+        return attr("gf-poll", std::to_string(interval_ms));
+    }
+
+    TagBuilder& text(std::string_view content) {
+        ensure_open();
+        out_.append(escape_html(content));
+        return *this;
+    }
+
+    TagBuilder& raw(std::string_view trusted_html) {
+        ensure_open();
+        out_.append(trusted_html);
+        return *this;
+    }
+
+    template <typename Fn>
+    TagBuilder& body(Fn&& fn);
+
+    void finish() {
+        if (closed_) return;
+        closed_ = true;
+        if (void_elem_) {
+            out_ += "/>";
+        } else {
+            ensure_open();
+            out_ += "</";
+            out_.append(tag_);
+            out_.push_back('>');
+        }
+    }
+};
+
+/**
+ * @class HtmlBuilder
+ * @brief Lightweight zero-dependency HTML composer with XSS-safe text/attribute escaping.
+ */
+class HtmlBuilder {
+    std::string buf_;
+
+public:
+    HtmlBuilder() { buf_.reserve(4096); }
+
+    [[nodiscard]] std::string& buffer() noexcept { return buf_; }
+    [[nodiscard]] const std::string& str() const noexcept { return buf_; }
+    [[nodiscard]] std::string take() noexcept { return std::move(buf_); }
+
+    TagBuilder el(std::string_view tag, bool void_elem = false) {
+        return TagBuilder(buf_, tag, void_elem);
+    }
+
+    void raw(std::string_view trusted_html) { buf_.append(trusted_html); }
+    void text(std::string_view content) { buf_.append(escape_html(content)); }
+
+    template <typename Fn>
+    void div(std::string_view class_name, Fn&& fn) {
+        auto t = el("div");
+        if (!class_name.empty()) t.cls(class_name);
+        t.body(std::forward<Fn>(fn));
+    }
+
+    void badge(std::string_view class_name, std::string_view label) {
+        el("span").cls("badge " + std::string(class_name)).text(label);
+    }
+
+    void input_field(std::string_view field_name,
+                     std::string_view current_val,
+                     std::string_view input_type = "text",
+                     std::string_view placeholder_text = "") {
+        auto t = el("input", true);
+        t.type(input_type).model(field_name).value(current_val);
+        if (!placeholder_text.empty()) t.placeholder(placeholder_text);
+    }
+
+    void select_field(std::string_view field_name,
+                      std::string_view current_val,
+                      const std::vector<std::string>& options,
+                      std::string_view change_action = "") {
+        auto s = el("select");
+        s.model(field_name);
+        if (!change_action.empty()) s.on_change(change_action);
+        s.body([&](HtmlBuilder& h) {
+            for (const auto& opt : options) {
+                auto o = h.el("option");
+                o.value(opt).bool_attr("selected", opt == current_val).text(opt);
+            }
+        });
+    }
+};
+
+template <typename Fn>
+inline TagBuilder& TagBuilder::body(Fn&& fn) {
+    ensure_open();
+    if constexpr (std::is_invocable_v<Fn, HtmlBuilder&>) {
+        HtmlBuilder sub;
+        fn(sub);
+        out_.append(sub.str());
+    } else {
+        fn();
+    }
+    return *this;
+}
+
+// ============================================================================
+// Server-Driven Reactive Component Contract (`Component`, `ActionEvent`)
+// ============================================================================
+
+struct MountContext {
+    std::string path;
+    std::unordered_map<std::string, std::string> params;
+    std::unordered_map<std::string, std::string> query;
+    gorun::Context go_ctx{gorun::background()};
+};
+
+struct ActionEvent {
+    std::string name;
+    std::unordered_map<std::string, std::string> args;
+    std::unordered_map<std::string, std::string> inputs;
+    gorun::Context go_ctx{gorun::background()};
+
+    [[nodiscard]] std::string arg_or(const std::string& key, std::string_view fallback = "") const {
+        if (auto it = args.find(key); it != args.end()) return it->second;
+        return std::string(fallback);
+    }
+
+    [[nodiscard]] std::string input_or(const std::string& key, std::string_view fallback = "") const {
+        if (auto it = inputs.find(key); it != inputs.end()) return it->second;
+        return std::string(fallback);
+    }
+};
+
+struct ActionResponseEffects {
+    std::string redirect_url;
+    std::string toast_message;
+};
+
+/**
+ * @class Component
+ * @brief Base class for Livewire/Blazor-style server-driven C++20 UI components.
+ */
+class Component {
+    ActionResponseEffects effects_{};
+
+protected:
+    /// Triggers a client-side navigation after the current action finishes.
+    void redirect(std::string url) { effects_.redirect_url = std::move(url); }
+
+    /// Shows a transient toast notification on the client after morphing the DOM.
+    void notify(std::string message) { effects_.toast_message = std::move(message); }
+
+public:
+    virtual ~Component() = default;
+
+    /// Called once when the page is first rendered for a new browser session.
+    virtual void mount(const MountContext&) {}
+
+    /// Called when the user triggers `gf-click`, `gf-submit`, `gf-change`, or `gf-poll` (`action == "$poll"`).
+    virtual void on_event(const ActionEvent&) {}
+
+    /// Renders the component's inner HTML fragment (auto-morphed into the live DOM on every event).
+    virtual void render(HtmlBuilder& h) const = 0;
+
+    /// Optional HTML `<title>` for full-page SSR.
+    [[nodiscard]] virtual std::string page_title() const { return "goforge live"; }
+
+    /// Optional `<style>` CSS injected into the SSR page shell.
+    [[nodiscard]] virtual std::string page_styles() const { return ""; }
+
+    /// Optional auto-poll interval in milliseconds (`0` = disabled).
+    [[nodiscard]] virtual std::uint32_t poll_interval_ms() const noexcept { return 0; }
+
+    ActionResponseEffects consume_effects() {
+        auto out = std::move(effects_);
+        effects_ = {};
+        return out;
+    }
+};
+
+/**
+ * @class BladeComponent
+ * @brief Laravel Livewire + Blade-style reactive component: override `view_name()` (or inline
+ *        `view_source()`) and `view_data()` returning `goforge::Json` (`goforge::H`) — zero manual HTML builder code!
+ */
+class BladeComponent : public Component {
+    const blade::BladeEngine* blade_{nullptr};
+
+public:
+    explicit BladeComponent(const blade::BladeEngine* engine = nullptr) noexcept : blade_(engine) {}
+
+    [[nodiscard]] virtual std::string view_name() const { return ""; }
+    [[nodiscard]] virtual std::string_view view_source() const { return ""; }
+    [[nodiscard]] virtual Json view_data() const { return Json::object(); }
+
+    void render(HtmlBuilder& h) const override {
+        const Json data = view_data();
+        const std::string name = view_name();
+        if (!name.empty() && blade_) {
+            h.raw(blade_->render(name, data));
+            return;
+        }
+        const std::string_view inline_src = view_source();
+        if (!inline_src.empty()) {
+            blade::BladeEngine local;
+            h.raw(local.render_string(inline_src, data));
+        }
+    }
+};
+
+// ============================================================================
+// Embedded ~3 KB Reactive Client Runtime (`/__goforge/live.js`)
+// ============================================================================
+
+inline constexpr std::string_view kLiveClientJs = R"JS((function(){
+  function morphAttrs(target, source) {
+    for (const a of Array.from(target.attributes)) {
+      if (!source.hasAttribute(a.name)) target.removeAttribute(a.name);
+    }
+    for (const a of Array.from(source.attributes)) {
+      if (target.getAttribute(a.name) !== a.value) target.setAttribute(a.name, a.value);
+    }
+    if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT") {
+      if (document.activeElement !== target) {
+        if (target.type === "checkbox" || target.type === "radio") {
+          target.checked = source.hasAttribute("checked");
+        } else if (source.value !== undefined && target.value !== source.value) {
+          target.value = source.value;
+        }
+      }
+    }
+  }
+
+  function morphChildren(target, source) {
+    const tNodes = Array.from(target.childNodes);
+    const sNodes = Array.from(source.childNodes);
+    const maxLen = Math.max(tNodes.length, sNodes.length);
+    for (let i = 0; i < maxLen; i++) {
+      const t = tNodes[i];
+      const s = sNodes[i];
+      if (!s) {
+        if (t) target.removeChild(t);
+      } else if (!t) {
+        target.appendChild(s.cloneNode(true));
+      } else if (t.nodeType !== s.nodeType || t.nodeName !== s.nodeName) {
+        target.replaceChild(s.cloneNode(true), t);
+      } else if (t.nodeType === Node.TEXT_NODE) {
+        if (t.textContent !== s.textContent) t.textContent = s.textContent;
+      } else if (t.nodeType === Node.ELEMENT_NODE) {
+        morphAttrs(t, s);
+        morphChildren(t, s);
+      }
+    }
+  }
+
+  function collectInputs(root, formEl) {
+    const scope = formEl || root;
+    const out = {};
+    scope.querySelectorAll("[gf-model],[name]").forEach(el => {
+      const key = el.getAttribute("gf-model") || el.getAttribute("name");
+      if (!key) return;
+      if (el.type === "checkbox") out[key] = el.checked ? "true" : "false";
+      else if (el.type === "radio") { if (el.checked) out[key] = el.value; }
+      else out[key] = el.value;
+    });
+    return out;
+  }
+
+  function collectArgs(el) {
+    const args = {};
+    for (const a of Array.from(el.attributes)) {
+      if (a.name.startsWith("gf-arg-")) args[a.name.slice(7)] = a.value;
+    }
+    return args;
+  }
+
+  function showToast(msg) {
+    if (!msg) return;
+    let t = document.getElementById("__gf_live_toast");
+    if (!t) {
+      t = document.createElement("div");
+      t.id = "__gf_live_toast";
+      t.style.cssText = "position:fixed;bottom:22px;right:22px;background:#1f2937;border:1px solid #374151;color:#fff;padding:12px 16px;border-radius:10px;font-size:13px;z-index:9999;box-shadow:0 12px 30px rgba(0,0,0,.5);transition:opacity .2s;";
+      document.body.appendChild(t);
+    }
+    t.textContent = msg;
+    t.style.display = "block";
+    t.style.opacity = "1";
+    clearTimeout(window.__gfToastTimer);
+    window.__gfToastTimer = setTimeout(() => { t.style.opacity = "0"; setTimeout(() => t.style.display = "none", 220); }, 3200);
+  }
+
+  let busy = false;
+  async function dispatch(root, action, args, formEl, silent) {
+    if (busy && silent) return;
+    busy = true;
+    if (!silent) root.setAttribute("data-gf-loading", "true");
+    try {
+      const res = await fetch("/__goforge/live/action", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          session_id: root.getAttribute("data-gf-session"),
+          action: action,
+          args: args || {},
+          inputs: collectInputs(root, formEl)
+        })
+      });
+      if (!res.ok) {
+        if (!silent) showToast("Live action error (" + res.status + ")");
+        return;
+      }
+      const data = await res.json();
+      if (data.redirect) { window.location.href = data.redirect; return; }
+      if (typeof data.html === "string") {
+        const tpl = document.createElement("template");
+        tpl.innerHTML = data.html;
+        morphChildren(root, tpl.content);
+      }
+      if (data.toast) showToast(data.toast);
+    } catch (e) {
+      if (!silent) showToast("Network error: " + e.message);
+    } finally {
+      busy = false;
+      root.removeAttribute("data-gf-loading");
+    }
+  }
+
+  document.addEventListener("click", (e) => {
+    const el = e.target.closest("[gf-click]");
+    if (!el) return;
+    const root = el.closest("[data-gf-session]");
+    if (!root) return;
+    e.preventDefault();
+    dispatch(root, el.getAttribute("gf-click"), collectArgs(el), el.closest("form"), false);
+  });
+
+  document.addEventListener("change", (e) => {
+    const el = e.target.closest("[gf-change]");
+    if (!el) return;
+    const root = el.closest("[data-gf-session]");
+    if (!root) return;
+    dispatch(root, el.getAttribute("gf-change"), collectArgs(el), el.closest("form"), false);
+  });
+
+  document.addEventListener("submit", (e) => {
+    const form = e.target.closest("form[gf-submit]");
+    if (!form) return;
+    const root = form.closest("[data-gf-session]");
+    if (!root) return;
+    e.preventDefault();
+    dispatch(root, form.getAttribute("gf-submit"), collectArgs(form), form, false);
+  });
+
+  document.querySelectorAll("[data-gf-session][gf-poll]").forEach(root => {
+    const ms = Math.max(500, parseInt(root.getAttribute("gf-poll"), 10) || 3000);
+    setInterval(() => {
+      if (!document.hidden) dispatch(root, "$poll", {}, null, true);
+    }, ms);
+  });
+})();)JS";
+
+// ============================================================================
+// LiveEngine — Session Manager, SSR Renderer & Reactive Action Endpoint
+// ============================================================================
+
+struct LiveConfig {
+    std::chrono::seconds session_ttl{std::chrono::minutes(30)};
+    std::size_t max_sessions{4096};
+};
+
+class LiveEngine {
+    struct SessionEntry {
+        std::shared_ptr<Component> component;
+        gorun::Mutex mtx;
+        std::chrono::steady_clock::time_point last_used;
+    };
+
+    LiveConfig cfg_;
+    gorun::Mutex store_mtx_;
+    std::unordered_map<std::string, std::shared_ptr<SessionEntry>> sessions_;
+    std::atomic<std::uint64_t> seq_{1};
+
+    [[nodiscard]] std::string next_session_id() {
+        static thread_local std::mt19937_64 rng{std::random_device{}()};
+        const std::uint64_t a = rng();
+        const std::uint64_t b = seq_.fetch_add(1, std::memory_order_relaxed);
+        std::ostringstream oss;
+        oss << "gfl_" << std::hex << a << "_" << b;
+        return oss.str();
+    }
+
+    void evict_expired_locked(std::chrono::steady_clock::time_point now) {
+        for (auto it = sessions_.begin(); it != sessions_.end();) {
+            if (now - it->second->last_used > cfg_.session_ttl) {
+                it = sessions_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        while (sessions_.size() >= cfg_.max_sessions && !sessions_.empty()) {
+            auto oldest = sessions_.begin();
+            for (auto it = sessions_.begin(); it != sessions_.end(); ++it) {
+                if (it->second->last_used < oldest->second->last_used) {
+                    oldest = it;
+                }
+            }
+            sessions_.erase(oldest);
+        }
+    }
+
+    [[nodiscard]] static std::string render_document(const std::string& session_id,
+                                                     const Component& comp,
+                                                     const std::string& inner_html) {
+        std::string doc;
+        doc.reserve(inner_html.size() + comp.page_styles().size() + 512);
+        doc += "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"/>";
+        doc += "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>";
+        doc += "<title>" + escape_html(comp.page_title()) + "</title>";
+        if (const std::string css = comp.page_styles(); !css.empty()) {
+            doc += "<style>" + css + "</style>";
+        }
+        doc += "</head><body><div data-gf-session=\"" + escape_html(session_id) + "\"";
+        if (const auto poll_ms = comp.poll_interval_ms(); poll_ms > 0) {
+            doc += " gf-poll=\"" + std::to_string(poll_ms) + "\"";
+        }
+        doc += ">";
+        doc += inner_html;
+        doc += "</div><script src=\"/__goforge/live.js\"></script></body></html>";
+        return doc;
+    }
+
+public:
+    explicit LiveEngine(LiveConfig cfg = {}) : cfg_(cfg) {}
+
+    [[nodiscard]] std::size_t active_sessions() {
+        std::lock_guard<gorun::Mutex> lk(store_mtx_);
+        return sessions_.size();
+    }
+
+    /// Mounts `/__goforge/live.js` and `/__goforge/live/action` onto the router.
+    void mount_runtime(web::Router& router) {
+        router.get("/__goforge/live.js", [](web::HttpContext& ctx) {
+            ctx.data(200, "application/javascript; charset=utf-8", std::string(kLiveClientJs));
+        });
+
+        router.post("/__goforge/live/action", [this](web::HttpContext& ctx) {
+            auto body_opt = ctx.bind_json_value();
+            if (!body_opt) return;
+
+            const auto& j = *body_opt;
+            const std::string sid = j.value("session_id", std::string{});
+            const std::string action = j.value("action", std::string{});
+            if (sid.empty() || action.empty()) {
+                ctx.error(400, "invalid_live_action", "session_id and action are required");
+                return;
+            }
+
+            std::shared_ptr<SessionEntry> entry;
+            {
+                std::lock_guard<gorun::Mutex> lk(store_mtx_);
+                auto it = sessions_.find(sid);
+                if (it == sessions_.end()) {
+                    ctx.error(404, "session_expired", "live component session expired; reload page");
+                    return;
+                }
+                entry = it->second;
+                entry->last_used = std::chrono::steady_clock::now();
+            }
+
+            ActionEvent ev;
+            ev.name = action;
+            ev.go_ctx = ctx.go_ctx();
+            if (j.contains("args") && j["args"].is_object()) {
+                for (auto it = j["args"].begin(); it != j["args"].end(); ++it) {
+                    ev.args[it.key()] = it.value().is_string() ? it.value().get<std::string>() : it.value().dump();
+                }
+            }
+            if (j.contains("inputs") && j["inputs"].is_object()) {
+                for (auto it = j["inputs"].begin(); it != j["inputs"].end(); ++it) {
+                    ev.inputs[it.key()] = it.value().is_string() ? it.value().get<std::string>() : it.value().dump();
+                }
+            }
+
+            std::string rendered_html;
+            ActionResponseEffects effects;
+            {
+                std::lock_guard<gorun::Mutex> lk(entry->mtx);
+                entry->component->on_event(ev);
+                effects = entry->component->consume_effects();
+                HtmlBuilder hb;
+                entry->component->render(hb);
+                rendered_html = hb.take();
+            }
+
+            Json resp{{"html", std::move(rendered_html)}};
+            if (!effects.redirect_url.empty()) resp["redirect"] = effects.redirect_url;
+            if (!effects.toast_message.empty()) resp["toast"] = effects.toast_message;
+            ctx.json(200, resp);
+        });
+    }
+
+    /**
+     * @brief Registers a reactive server-side component at `path` using a custom factory.
+     *        `factory(HttpContext&)` creates a fresh `std::shared_ptr<Component>` per browser session.
+     */
+    template <typename FactoryFn>
+    void route(web::Router& router,
+               std::string_view path,
+               FactoryFn&& factory,
+               std::initializer_list<std::string_view> param_names = {}) {
+        std::vector<std::string> pnames;
+        pnames.reserve(param_names.size());
+        for (auto p : param_names) pnames.emplace_back(p);
+
+        auto fac = std::make_shared<std::decay_t<FactoryFn>>(std::forward<FactoryFn>(factory));
+        router.get(path, [this, fac, pnames = std::move(pnames)](web::HttpContext& ctx) {
+            std::shared_ptr<Component> comp = (*fac)(ctx);
+            if (!comp) {
+                ctx.error(500, "live_component_error", "component factory returned null");
+                return;
+            }
+
+            MountContext mctx;
+            mctx.path = ctx.path();
+            mctx.go_ctx = ctx.go_ctx();
+            for (const auto& pn : pnames) {
+                if (auto val = ctx.param(pn)) {
+                    mctx.params[pn] = std::string(*val);
+                }
+            }
+            if (!ctx.raw_query().empty()) {
+                mctx.query = web::detail::parse_query_string(ctx.raw_query());
+            }
+
+            comp->mount(mctx);
+            HtmlBuilder hb;
+            comp->render(hb);
+            std::string inner_html = hb.take();
+
+            const std::string sid = next_session_id();
+            auto entry = std::make_shared<SessionEntry>();
+            entry->component = comp;
+            entry->last_used = std::chrono::steady_clock::now();
+
+            {
+                std::lock_guard<gorun::Mutex> lk(store_mtx_);
+                evict_expired_locked(entry->last_used);
+                sessions_.emplace(sid, std::move(entry));
+            }
+
+            ctx.set_header("X-GF-Live-Session", sid);
+            ctx.data(200, "text/html; charset=utf-8", render_document(sid, *comp, inner_html));
+        });
+    }
+
+    /**
+     * @brief Convenience overload resolving `Comp` directly via DI (`ctx.resolve_ptr<Comp>()`).
+     *        Register `Comp` as `Transient` in DI so each browser tab gets an isolated instance!
+     */
+    template <typename Comp>
+        requires std::derived_from<Comp, Component>
+    void route_di(web::Router& router,
+                  std::string_view path,
+                  std::initializer_list<std::string_view> param_names = {}) {
+        route(
+            router,
+            path,
+            [](web::HttpContext& ctx) -> std::shared_ptr<Component> {
+                return std::static_pointer_cast<Component>(ctx.resolve_ptr<Comp>());
+            },
+            param_names
+        );
+    }
+};
+
+} // namespace goforge::live
+// ---- end goforge/web/live.hpp ----
 // ---- begin goforge/obs/logger.hpp ----
 
 /**
@@ -5623,6 +7287,7 @@ public:
 
 
 
+
 #if !defined(GORUN_DISABLE_NET)
 
 #endif
@@ -5783,18 +7448,30 @@ class WebApp {
         WebAppConfig config;
         AppBuilder builder;
         std::shared_ptr<web::Router> router;
+        std::shared_ptr<blade::BladeEngine> blade_engine;
+        std::shared_ptr<live::LiveEngine> live_engine;
         std::shared_ptr<obs::StructuredLogger> logger;
         std::shared_ptr<obs::MetricsRegistry> metrics;
         std::shared_ptr<obs::HealthRegistry> health;
         std::unique_ptr<App> app;
         bool defaults_applied{false};
+        bool live_runtime_mounted{false};
 
         explicit State(WebAppConfig cfg)
             : config(std::move(cfg))
             , router(std::make_shared<web::Router>())
+            , blade_engine(std::make_shared<blade::BladeEngine>())
+            , live_engine(std::make_shared<live::LiveEngine>())
             , logger(std::make_shared<obs::StructuredLogger>())
             , metrics(std::make_shared<obs::MetricsRegistry>())
             , health(std::make_shared<obs::HealthRegistry>()) {}
+
+        void ensure_live_mounted() {
+            if (!live_runtime_mounted) {
+                live_runtime_mounted = true;
+                live_engine->mount_runtime(*router);
+            }
+        }
 
         void ensure_built() {
             if (app) return;
@@ -5806,6 +7483,8 @@ class WebApp {
             });
 
             builder.provide_instance(router);
+            builder.provide_instance(blade_engine);
+            builder.provide_instance(live_engine);
             builder.provide_instance(logger);
             builder.provide_instance(metrics);
             builder.provide_instance(health);
@@ -5983,6 +7662,20 @@ public:
         return ControllerGroup<Controller>(state_->router->group(prefix));
     }
 
+    /// Mounts a Livewire/Blazor-style server-driven `goforge::live::Component` at `path` (automatically registered as Transient in DI).
+    template <typename Comp, typename... Deps>
+        requires std::derived_from<Comp, live::Component>
+    WebApp& live(std::string_view path, std::initializer_list<std::string_view> param_names = {}) {
+        state_->ensure_live_mounted();
+        if constexpr (sizeof...(Deps) > 0) {
+            state_->builder.provide_transient<Comp, Deps...>();
+        } else if (!state_->builder.services().template has<Comp>()) {
+            state_->builder.provide_transient<Comp>();
+        }
+        state_->live_engine->template route_di<Comp>(*state_->router, path, param_names);
+        return *this;
+    }
+
     template <typename Fn>
     WebApp& handle(std::string_view method, std::string_view path, Fn&& fn) {
         state_->router->handle(method, path, std::forward<Fn>(fn));
@@ -6006,6 +7699,7 @@ public:
 
     // ---- Component Accessors ----
     [[nodiscard]] web::Router& router() noexcept { return *state_->router; }
+    [[nodiscard]] blade::BladeEngine& blade() noexcept { return *state_->blade_engine; }
     [[nodiscard]] obs::StructuredLogger& logger() noexcept { return *state_->logger; }
     [[nodiscard]] obs::MetricsRegistry& metrics() noexcept { return *state_->metrics; }
     [[nodiscard]] obs::HealthRegistry& health() noexcept { return *state_->health; }

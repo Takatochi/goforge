@@ -2,6 +2,27 @@
 
 All notable changes to `goforge` are documented in this file.
 
+## [v0.5.0] - 2026-12-01
+
+### Added
+- **Laravel Blade Template Engine (`goforge::blade`, `include/goforge/web/blade.hpp` — Stage 8):**
+  - Full AST-compiling template engine supporting `{{ expr }}` (automatic XSS HTML-escaping), `{!! expr !!}` (raw HTML), `{{-- comments --}}`, dot-path resolution (`kpi.gmv`, optional `$user.name` prefix), null-coalescing (`??`), comparisons and boolean expressions.
+  - Directives: `@if` / `@elseif` / `@else` / `@endif`, `@unless` / `@endunless`, `@isset` / `@endisset`, `@empty` / `@endempty`, `@foreach` / `@endforeach`, `@forelse` / `@empty` / `@endforelse` (with `loop.{index,iteration,first,last,count}`), plus inline attribute helpers `@selected`, `@checked`, and `@disabled`.
+  - Template inheritance & partials: `@extends('layouts.app')`, `@section` / `@endsection`, `@yield('content', 'default')`, and `@include('partials.header')`.
+  - Filesystem view loader with dot-notation resolution (`"partials.header"` -> `views/partials/header.blade.html`), AST caching, and **live hot-reload** (`hot_reload = true`) by `last_write_time`.
+  - Inline directive support inside HTML attributes (`class="btn @if(active)active@endif"`) without colliding with email literals (`support@empty.com`).
+- **Livewire / Blazor-Style Server-Driven Reactive HTML (`goforge::live`, `include/goforge/web/live.hpp` — Stage 8):**
+  - Server-side `Component` and `BladeComponent` base classes with stateful sessions, automatic DI injection (`LiveEngine::route_di<Comp>()` and `WebApp::live<Comp, Deps...>()`), and `view_name()` + `view_data()` rendering.
+  - Built-in ~3 KB zero-dependency DOM-morphing browser runtime (`/__goforge/live.js`) supporting `gf-click`, `gf-submit`, `gf-change`, `gf-model`, `gf-poll`, `gf-arg-*`, toast notifications (`notify()`), and redirects (`redirect()`), plus `HtmlBuilder` / `TagBuilder` for optional type-safe C++ HTML construction.
+- **WebApp Facade (`include/goforge/web_app.hpp`):**
+  - Added `app.blade()` to configure `BladeEngine` views directory / hot-reload / in-memory templates and `app.live<Comp, Deps...>("/route")` to register reactive components in one line.
+- **Stage 8 Test Suite (`tests/test_stage8_live_ui.cpp`):**
+  - Added 3 comprehensive tests covering XSS escaping, Livewire SSR/actions/sessions/effects, and full Blade directive/layout/partial + `BladeComponent` integration (**51 tests across 8 suites**).
+
+### Changed
+- Regenerated `single_include/goforge/goforge.hpp` (**21 inlined headers**, now including `blade.hpp` and `live.hpp`).
+- Updated `README.md` and `docs/index.html` with full Laravel Blade & Livewire usage guides and interactive playground example.
+
 ## [v0.4.1] - 2026-12-01
 
 ### Security & Bug Fixes

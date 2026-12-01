@@ -11,7 +11,7 @@
 
 `goforge` is a standalone, header-only C++20/23 web, DI, query, and EF-style ORM framework built **100% natively on top of [`gorun`](https://github.com/Takatochi/gorun)** — its M:N green threads runtime and built-in IOCP / epoll / kqueue network poller (`gorun::net`, **zero Asio dependency**).
 
-It combines **Uber Fx-style Dependency Injection & Lifecycle**, **Gin-style Trie Routing & Middleware**, **Zero-Lambda Controllers & Fluent Query AST**, **EF-Style `DbContext` / `DbSet<T>` ORM**, **Native `gorun::net` Async TCP I/O**, and **Production Observability** — letting C++ developers write clean synchronous-looking handlers with zero callback hell and zero viral `co_await`.
+It combines **Uber Fx-style Dependency Injection & Lifecycle**, **Gin-style Trie Routing & Middleware**, **Zero-Lambda Controllers & Fluent Query AST**, **EF-Style `DbContext` / `DbSet<T>` ORM**, **Laravel Blade Templates & Livewire Server-Driven UI (`goforge::blade` + `goforge::live`)**, **Native `gorun::net` Async TCP I/O**, and **Production Observability** — letting C++ developers write clean synchronous-looking handlers with zero callback hell and zero viral `co_await`.
 
 Created by **Artur Havor** and licensed under the **Apache License 2.0**.
 
@@ -41,6 +41,7 @@ Explore the full documentation, visual benchmarks, and run real `goforge` C++20 
 |                   HTTP / Web Layer (Gin-style)                    |
 |  - Segment Trie Router (:id, *filepath, RouteGroup, 404/405)      |
 |  - HttpContext (params, query, headers, body, RequestScope DI)    |
+|  - Laravel Blade Engine (.blade.html, hot-reload) & Livewire UI   |
 |  - Middleware Chain (Recovery, Timeout, RateLimit, Auth, Metrics) |
 |  - 1 Connection / Request = 1 Green Routine: gorun::go(...)       |
 +---------------------------------+---------------------------------+
@@ -83,7 +84,7 @@ Explore the full documentation, visual benchmarks, and run real `goforge` C++20 
 
 ### Option 1: CMake `FetchContent` (Recommended — Zero Manual Setup)
 
-Add this to your `CMakeLists.txt`. CMake automatically fetches `goforge v0.4.1`, `gorun v0.4.0`, `nlohmann_json v3.11.3`, and embedded `SQLite 3`:
+Add this to your `CMakeLists.txt`. CMake automatically fetches `goforge v0.5.0`, `gorun v0.4.0`, `nlohmann_json v3.11.3`, and embedded `SQLite 3`:
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
@@ -97,7 +98,7 @@ include(FetchContent)
 FetchContent_Declare(
     goforge
     GIT_REPOSITORY https://github.com/Takatochi/goforge.git
-    GIT_TAG        v0.4.1 # or main
+    GIT_TAG        v0.5.0 # or main
 )
 FetchContent_MakeAvailable(goforge)
 
@@ -112,7 +113,7 @@ Download the 3 header-only files (`goforge.hpp`, `gorun.hpp`, `nlohmann/json.hpp
 ```bash
 mkdir -p include/goforge include/gorun include/nlohmann
 curl -fLo include/goforge/goforge.hpp \
-  https://raw.githubusercontent.com/Takatochi/goforge/v0.4.1/single_include/goforge/goforge.hpp
+  https://raw.githubusercontent.com/Takatochi/goforge/v0.5.0/single_include/goforge/goforge.hpp
 curl -fLo include/gorun/gorun.hpp \
   https://raw.githubusercontent.com/Takatochi/gorun/v0.4.0/single_include/gorun/gorun.hpp
 curl -fLo include/nlohmann/json.hpp \
@@ -136,7 +137,7 @@ cl /std:c++20 /O2 /EHsc /Iinclude main.cpp ws2_32.lib mswsock.lib
 git submodule add https://github.com/Takatochi/gorun.git external/gorun
 git -C external/gorun checkout v0.4.0
 git submodule add https://github.com/Takatochi/goforge.git external/goforge
-git -C external/goforge checkout v0.4.1
+git -C external/goforge checkout v0.5.0
 ```
 Then in your `CMakeLists.txt`:
 ```cmake
@@ -150,7 +151,7 @@ target_link_libraries(my_service PRIVATE goforge::goforge)
 When `gorun`, `nlohmann_json`, and (optionally) `SQLite3` are installed in your prefix (e.g. `/usr/local`), install `goforge` once with `-DGOFORGE_INSTALL=ON`:
 
 ```bash
-git clone --branch v0.4.1 https://github.com/Takatochi/goforge.git
+git clone --branch v0.5.0 https://github.com/Takatochi/goforge.git
 cmake -S goforge -B goforge/build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH=/usr/local \
   -DGOFORGE_BUILD_TESTS=OFF -DGOFORGE_BUILD_EXAMPLES=OFF -DGOFORGE_BUILD_BENCHMARKS=OFF \
@@ -159,13 +160,13 @@ cmake --install goforge/build --prefix /usr/local
 ```
 Then in any downstream `CMakeLists.txt`:
 ```cmake
-find_package(goforge 0.4.1 REQUIRED CONFIG)
+find_package(goforge 0.5.0 REQUIRED CONFIG)
 target_link_libraries(my_service PRIVATE goforge::goforge)
 ```
 
 ### Option 5: vcpkg (Overlay Ports & Manifest Mode)
 
-Ready-to-use port files (`v0.4.1`, with optional `sqlite` feature) live in [`packaging/vcpkg/`](./packaging/vcpkg/):
+Ready-to-use port files (`v0.5.0`, with optional `sqlite` feature) live in [`packaging/vcpkg/`](./packaging/vcpkg/):
 
 ```bash
 git clone https://github.com/Takatochi/gorun.git
@@ -201,14 +202,14 @@ git clone https://github.com/Takatochi/gorun.git
 git clone https://github.com/Takatochi/goforge.git
 
 conan create gorun/packaging/conan --version=0.4.0 --build=missing
-conan create goforge/packaging/conan --version=0.4.1 --build=missing
+conan create goforge/packaging/conan --version=0.5.0 --build=missing
 # Optional: disable SQLite with -o goforge/*:with_sqlite=False
 ```
 
-Then add `goforge/0.4.1` to your project's `conanfile.txt`:
+Then add `goforge/0.5.0` to your project's `conanfile.txt`:
 ```ini
 [requires]
-goforge/0.4.1
+goforge/0.5.0
 
 [generators]
 CMakeDeps
@@ -379,6 +380,143 @@ Page<User> page = db.users()
     .paginate(1, 20);                       // Runs COUNT(*) + LIMIT/OFFSET -> ready for HTTP JSON!
 ```
 
+### Laravel Blade Templates (`goforge::blade`) & Livewire UI (`goforge::live`)
+
+Build server-rendered HTML pages and reactive Livewire/Blazor-style dashboards in C++20 with **real `.blade.html` templates**, **zero frontend build tools** (no Node.js / Vite / Webpack), and **live hot-reload** on disk.
+
+#### 1. Folder Structure & Template Resolution
+Place your `.blade.html` files in a views directory (e.g. `views/`). Dot-notation names automatically map to nested paths (`"partials.header"` -> `views/partials/header.blade.html`, `"layouts.app"` -> `views/layouts/app.blade.html`):
+
+```text
+my_app/
+├── main.cpp
+└── views/
+    ├── layouts/
+    │   └── app.blade.html
+    ├── partials/
+    │   └── nav.blade.html
+    └── dashboard.blade.html
+```
+
+#### 2. Example `.blade.html` Templates
+
+```html
+<!-- views/layouts/app.blade.html -->
+<!DOCTYPE html>
+<html>
+<head><title>@yield('title', 'My App')</title></head>
+<body>
+  @include('partials.nav')
+  <main>@yield('content')</main>
+</body>
+</html>
+```
+
+```html
+<!-- views/dashboard.blade.html -->
+@extends('layouts.app')
+@section('title', 'Control Panel')
+@section('content')
+  {{-- Blade comment (stripped from HTML output) --}}
+  <h1>Welcome, {{ $user.name ?? 'Guest' }}</h1>
+  <div>{!! raw_banner_html !!}</div>
+
+  @if(items_count > 0)
+    <ul>
+      @forelse(items as item)
+        <li class="row @if(loop.first)active@endif">
+          #{{ loop.iteration }} — {{ item.title }}
+          <button gf-click="remove" gf-arg-id="{{ item.id }}">Delete</button>
+        </li>
+      @empty
+        <li>No items yet</li>
+      @endforelse
+    </ul>
+  @else
+    <p>Nothing to display.</p>
+  @endif
+
+  <form gf-submit="add_item">
+    <input name="title" gf-model="title" value="{{ draft_title }}" />
+    <select name="currency" gf-model="currency">
+      <option value="USD" @selected(currency == 'USD')>USD</option>
+      <option value="EUR" @selected(currency == 'EUR')>EUR</option>
+    </select>
+    <button type="submit">Add</button>
+  </form>
+@endsection
+```
+
+#### 3. Supported Blade Syntax & Livewire Directives
+
+| Feature | Syntax | Notes |
+| :--- | :--- | :--- |
+| **Escaped / Raw Echo** | `{{ expr }}`, `{!! expr !!}` | `{{ ... }}` auto-escapes HTML (`& < > " '`) against XSS |
+| **Comments** | `{{-- comment --}}` | Stripped at compile time |
+| **Expressions** | `user.name`, `$user.name`, `a ?? 'fallback'`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | Works directly on `goforge::Json` / `goforge::H` view data |
+| **Conditionals** | `@if(...)`, `@elseif(...)`, `@else`, `@endif`, `@unless(...)`, `@isset(...)`, `@empty(...)` | Supports inline usage inside attributes (`class="btn @if(ok)active@endif"`) |
+| **Loops** | `@foreach(list as item)`, `@foreach(map as k => v)`, `@forelse(...) ... @empty ... @endforelse` | Exposes `loop.index`, `loop.iteration`, `loop.first`, `loop.last`, `loop.count` |
+| **Attribute Helpers** | `@selected(cond)`, `@checked(cond)`, `@disabled(cond)` | Emits HTML boolean attributes conditionally |
+| **Layouts & Partials** | `@extends('layouts.app')`, `@section('name') ... @endsection`, `@section('title', 'Text')`, `@yield('name', 'default')`, `@include('partials.nav')` | Full multi-file layout inheritance & reusable partials |
+| **Livewire Attributes** | `gf-click="action"`, `gf-submit="action"`, `gf-change="action"`, `gf-model="field"`, `gf-poll="2500"`, `gf-arg-key="val"` | Powered by built-in ~3 KB DOM-morphing client at `/__goforge/live.js` |
+
+#### 4. How to Wire Blade & Livewire in C++20
+
+**Option A — `WebApp` Facade (Fastest, 1-line reactive components):**
+```cpp
+#include "goforge/goforge.hpp"
+using namespace goforge;
+
+class CounterPage final : public live::BladeComponent {
+    int count_{0};
+public:
+    explicit CounterPage(blade::BladeEngine& blade) : BladeComponent(&blade) {}
+
+    std::string view_name() const override { return "counter"; } // loads views/counter.blade.html
+    std::string page_title() const override { return "Live Counter"; }
+
+    void on_event(const live::ActionEvent& ev) override {
+        if (ev.name == "inc") { ++count_; notify("Incremented!"); }
+    }
+
+    Json view_data() const override {
+        return H{{"count", count_}};
+    }
+};
+
+int main() {
+    auto app = WebApp::create({.port = 8080}).use_defaults();
+    app.blade().set_views_dir("views", /*hot_reload=*/true); // Live reload .blade.html without recompiling!
+    app.live<CounterPage, blade::BladeEngine>("/");          // Auto-mounts /__goforge/live.js + POST /__goforge/live/action
+    app.run();
+}
+```
+
+**Option B — Standalone `BladeEngine` in any `Router` handler (Classic SSR without Livewire sessions):**
+```cpp
+goforge::blade::BladeEngine blade("views", /*hot_reload=*/true);
+// Optional in-memory templates (great for tests or single-binary deploys):
+// blade.add_template("hello", "<h1>Hello, {{ name }}!</h1>");
+
+router.get("/hello/:name", [&blade](goforge::web::HttpContext& c) {
+    c.html(200, blade.render("hello", goforge::H{{"name", c.param_or("name")}}));
+});
+```
+
+**Option C — Clean Architecture with `AppBuilder` DI (Full Control):**
+```cpp
+builder.provide([](const AppConfig& cfg) {
+    return std::make_shared<goforge::blade::BladeEngine>("views", cfg.is_dev);
+})
+.provide_singleton<goforge::live::LiveEngine>()
+.provide_transient<DashboardComponent, goforge::blade::BladeEngine&, IDashboardUseCase&>();
+
+// Inside router setup:
+live_engine.mount_runtime(router);
+live_engine.route_di<DashboardComponent>(router, "/");
+live_engine.route_di<CheckoutComponent>(router, "/pay/:token", {"token"});
+```
+
 ---
 
 ## 4-Way HTTP/1.1 Performance Benchmarks (16 Logical Cores, Windows x64)
@@ -433,7 +571,7 @@ router.get("/api/v1/io-wait", [](goforge::web::HttpContext& c) {
 
 ---
 
-## Verification Test Suites (48 Automated Tests Across 7 Suites)
+## Verification Test Suites (51 Automated Tests Across 8 Suites)
 
 | Test Suite | Coverage | Result |
 | :--- | :--- | :---: |
@@ -444,6 +582,7 @@ router.get("/api/v1/io-wait", [](goforge::web::HttpContext& c) {
 | [test_stage5_json.cpp](./tests/test_stage5_json.cpp) | 6 tests: `goforge::H`, `GOFORGE_JSON_DTO` / `GOFORGE_JSON_DTO_DEFAULT`, `std::optional<T>`, `c.bind_json<T>()` (`400` / `422` auto-validation), nested collections, live TCP DTO CRUD | **6/6 PASSED** |
 | [test_stage6_ergonomics_query.cpp](./tests/test_stage6_ergonomics_query.cpp) | 6 tests: `WebApp` facade, zero-lambda `ControllerGroup`, typed `Body`/`Path`/`Query`/`Header` extractors, `bool` params, overflow-safe `paginate()`, fluent `goforge::query` AST + `GOFORGE_MODEL_TABLE` reflection + live TCP roundtrip | **6/6 PASSED** |
 | [test_stage7_orm_data.cpp](./tests/test_stage7_orm_data.cpp) | 5 tests: Multi-dialect SQL AST compiler (`SQLite`/`Postgres`/`MySQL` + identifier escaping), embedded SQLite 3 `DbContext` + empty `BLOB`/`TEXT` + Unit of Work + rollback, `DbSet<T>` queries & pagination, versioned migrations, concurrent `WebApp` + `BlockingPool` + SQLite 3 REST API | **5/5 PASSED** |
+| [test_stage8_live_ui.cpp](./tests/test_stage8_live_ui.cpp) | 3 tests: HTML XSS escaping, Livewire SSR/actions/sessions/toasts (`/__goforge/live.js` + `/__goforge/live/action`), Laravel Blade (`@extends`/`@section`/`@yield`/`@include`/`@if`/`@unless`/`@forelse`/`@selected`, inline attribute directives, email safety) + `BladeComponent` | **3/3 PASSED** |
 
 ---
 

@@ -20,6 +20,7 @@
 #include "goforge/app.hpp"
 #include "goforge/obs/logger.hpp"
 #include "goforge/obs/metrics.hpp"
+#include "goforge/web/live.hpp"
 #include "goforge/web/middleware.hpp"
 #include "goforge/web/router.hpp"
 
@@ -183,18 +184,30 @@ class WebApp {
         WebAppConfig config;
         AppBuilder builder;
         std::shared_ptr<web::Router> router;
+        std::shared_ptr<blade::BladeEngine> blade_engine;
+        std::shared_ptr<live::LiveEngine> live_engine;
         std::shared_ptr<obs::StructuredLogger> logger;
         std::shared_ptr<obs::MetricsRegistry> metrics;
         std::shared_ptr<obs::HealthRegistry> health;
         std::unique_ptr<App> app;
         bool defaults_applied{false};
+        bool live_runtime_mounted{false};
 
         explicit State(WebAppConfig cfg)
             : config(std::move(cfg))
             , router(std::make_shared<web::Router>())
+            , blade_engine(std::make_shared<blade::BladeEngine>())
+            , live_engine(std::make_shared<live::LiveEngine>())
             , logger(std::make_shared<obs::StructuredLogger>())
             , metrics(std::make_shared<obs::MetricsRegistry>())
             , health(std::make_shared<obs::HealthRegistry>()) {}
+
+        void ensure_live_mounted() {
+            if (!live_runtime_mounted) {
+                live_runtime_mounted = true;
+                live_engine->mount_runtime(*router);
+            }
+        }
 
         void ensure_built() {
             if (app) return;
@@ -206,6 +219,8 @@ class WebApp {
             });
 
             builder.provide_instance(router);
+            builder.provide_instance(blade_engine);
+            builder.provide_instance(live_engine);
             builder.provide_instance(logger);
             builder.provide_instance(metrics);
             builder.provide_instance(health);
@@ -383,6 +398,20 @@ public:
         return ControllerGroup<Controller>(state_->router->group(prefix));
     }
 
+    /// Mounts a Livewire/Blazor-style server-driven `goforge::live::Component` at `path` (automatically registered as Transient in DI).
+    template <typename Comp, typename... Deps>
+        requires std::derived_from<Comp, live::Component>
+    WebApp& live(std::string_view path, std::initializer_list<std::string_view> param_names = {}) {
+        state_->ensure_live_mounted();
+        if constexpr (sizeof...(Deps) > 0) {
+            state_->builder.provide_transient<Comp, Deps...>();
+        } else if (!state_->builder.services().template has<Comp>()) {
+            state_->builder.provide_transient<Comp>();
+        }
+        state_->live_engine->template route_di<Comp>(*state_->router, path, param_names);
+        return *this;
+    }
+
     template <typename Fn>
     WebApp& handle(std::string_view method, std::string_view path, Fn&& fn) {
         state_->router->handle(method, path, std::forward<Fn>(fn));
@@ -406,6 +435,7 @@ public:
 
     // ---- Component Accessors ----
     [[nodiscard]] web::Router& router() noexcept { return *state_->router; }
+    [[nodiscard]] blade::BladeEngine& blade() noexcept { return *state_->blade_engine; }
     [[nodiscard]] obs::StructuredLogger& logger() noexcept { return *state_->logger; }
     [[nodiscard]] obs::MetricsRegistry& metrics() noexcept { return *state_->metrics; }
     [[nodiscard]] obs::HealthRegistry& health() noexcept { return *state_->health; }

@@ -379,15 +379,16 @@
       <li><a href="#guide-router">3. Gin Router &amp; DI Handlers</a></li>
       <li><a href="#guide-middleware">4. Production Middleware</a></li>
       <li><a href="#guide-blocking">5. BlockingPool for Sync DBs</a></li>
-      <li><a href="#guide-obs">6. Metrics, Healthz &amp; Logging</a></li>
+      <li><a href="#guide-obs">6. EF-Style ORM &amp; SQLite 3</a></li>
+      <li><a href="#guide-blade">7. Blade Templates &amp; Livewire</a></li>
     </ul>
 
     <div class="nav-section">Performance &amp; Quality</div>
     <ul class="nav-list">
       <li><a href="#benchmarks">4-Way HTTP Benchmarks</a></li>
       <li><a href="#comparison">Framework Comparison</a></li>
-      <li><a href="#tests">48 Verification Tests</a></li>
-      <li><a href="#changelog">Changelog (v0.4.1)</a></li>
+      <li><a href="#tests">51 Verification Tests</a></li>
+      <li><a href="#changelog">Changelog (v0.5.0)</a></li>
     </ul>
   </aside>
 
@@ -397,9 +398,9 @@
     <div class="hero">
       <div class="hero-left">
         <div class="badges">
-          <span class="badge">Version: v0.4.1</span>
+          <span class="badge">Version: v0.5.0</span>
           <span class="badge">C++20 / C++23</span>
-          <span class="badge">Header-Only (Fx + Gin + Query + EF ORM)</span>
+          <span class="badge">Header-Only (Fx + Gin + ORM + Blade + Livewire)</span>
           <span class="badge">100% Native gorun::net (Zero Asio)</span>
           <span class="badge">Apache-2.0</span>
         </div>
@@ -439,7 +440,8 @@
             <button class="tab-btn" onclick="loadExample(3)">04. Typed JSON DTOs &amp; Router</button>
             <button class="tab-btn" onclick="loadExample(4)">05. Recovery, Timeout &amp; 429</button>
             <button class="tab-btn" onclick="loadExample(5)">06. Metrics, Healthz &amp; Logs</button>
-            <button class="tab-btn" onclick="loadExample(6)">07. Custom Sandbox</button>
+            <button class="tab-btn" onclick="loadExample(6)">07. Blade &amp; Livewire UI</button>
+            <button class="tab-btn" onclick="loadExample(7)">08. Custom Sandbox</button>
           </div>
           <div class="playground-actions">
             <select id="pg-flags" class="compiler-select" title="Compiler Flags">
@@ -528,7 +530,7 @@
       </div>
 
       <div class="install-panel" data-install="0">
-        <p><strong>Recommended for CMake projects</strong> &mdash; automatically pulls <code>goforge v0.4.1</code>, <code>gorun v0.4.0</code>, <code>nlohmann/json</code>, and embedded SQLite 3 (pass <code>-DGOFORGE_ENABLE_SQLITE=OFF</code> if you do not need SQLite):</p>
+        <p><strong>Recommended for CMake projects</strong> &mdash; automatically pulls <code>goforge v0.5.0</code>, <code>gorun v0.4.0</code>, <code>nlohmann/json</code>, and embedded SQLite 3 (pass <code>-DGOFORGE_ENABLE_SQLITE=OFF</code> if you do not need SQLite):</p>
         <pre><code>cmake_minimum_required(VERSION 3.20)
 project(my_service LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -537,7 +539,7 @@ include(FetchContent)
 FetchContent_Declare(
     goforge
     GIT_REPOSITORY https://github.com/Takatochi/goforge.git
-    GIT_TAG        v0.4.1
+    GIT_TAG        v0.5.0
 )
 FetchContent_MakeAvailable(goforge)
 
@@ -549,7 +551,7 @@ target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
         <p>Drop in 3 single-header files (no CMake needed) and compile directly:</p>
         <pre><code>mkdir -p include/goforge include/gorun include/nlohmann
 curl -fLo include/goforge/goforge.hpp \
-  https://raw.githubusercontent.com/Takatochi/goforge/v0.4.1/single_include/goforge/goforge.hpp
+  https://raw.githubusercontent.com/Takatochi/goforge/v0.5.0/single_include/goforge/goforge.hpp
 curl -fLo include/gorun/gorun.hpp \
   https://raw.githubusercontent.com/Takatochi/gorun/v0.4.0/single_include/gorun/gorun.hpp
 curl -fLo include/nlohmann/json.hpp \
@@ -568,7 +570,7 @@ cl /std:c++20 /O2 /EHsc /Iinclude main.cpp ws2_32.lib mswsock.lib</code></pre>
         <pre><code>git submodule add https://github.com/Takatochi/gorun.git external/gorun
 git -C external/gorun checkout v0.4.0
 git submodule add https://github.com/Takatochi/goforge.git external/goforge
-git -C external/goforge checkout v0.4.1</code></pre>
+git -C external/goforge checkout v0.5.0</code></pre>
         <pre><code>set(GOFORGE_LOCAL_GORUN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/gorun" CACHE PATH "" FORCE)
 add_subdirectory(external/goforge)
 target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
@@ -576,18 +578,18 @@ target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
 
       <div class="install-panel" data-install="3" style="display:none;">
         <p>Install once into a shared prefix (with <code>gorun</code> and <code>nlohmann_json</code> already installed in that prefix) and consume via <code>find_package</code>:</p>
-        <pre><code>git clone --branch v0.4.1 https://github.com/Takatochi/goforge.git
+        <pre><code>git clone --branch v0.5.0 https://github.com/Takatochi/goforge.git
 cmake -S goforge -B goforge/build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH=/usr/local \
   -DGOFORGE_BUILD_TESTS=OFF -DGOFORGE_BUILD_EXAMPLES=OFF -DGOFORGE_BUILD_BENCHMARKS=OFF \
   -DGOFORGE_INSTALL=ON
 cmake --install goforge/build --prefix /usr/local</code></pre>
-        <pre><code>find_package(goforge 0.4.1 REQUIRED CONFIG)
+        <pre><code>find_package(goforge 0.5.0 REQUIRED CONFIG)
 target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
       </div>
 
       <div class="install-panel" data-install="4" style="display:none;">
-        <p>Install via <code>vcpkg</code> overlay ports (<code>v0.4.1</code> with optional <code>sqlite</code> feature):</p>
+        <p>Install via <code>vcpkg</code> overlay ports (<code>v0.5.0</code> with optional <code>sqlite</code> feature):</p>
         <pre><code>git clone https://github.com/Takatochi/gorun.git
 git clone https://github.com/Takatochi/goforge.git
 
@@ -604,15 +606,15 @@ target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
       </div>
 
       <div class="install-panel" data-install="5" style="display:none;">
-        <p>Build both recipes into your local Conan 2.0 cache (<code>v0.4.1</code> + <code>with_sqlite</code> option):</p>
+        <p>Build both recipes into your local Conan 2.0 cache (<code>v0.5.0</code> + <code>with_sqlite</code> option):</p>
         <pre><code>git clone https://github.com/Takatochi/gorun.git
 git clone https://github.com/Takatochi/goforge.git
 
 conan create gorun/packaging/conan --version=0.4.0 --build=missing
-conan create goforge/packaging/conan --version=0.4.1 --build=missing</code></pre>
+conan create goforge/packaging/conan --version=0.5.0 --build=missing</code></pre>
         <pre><code># conanfile.txt
 [requires]
-goforge/0.4.1
+goforge/0.5.0
 
 [generators]
 CMakeDeps
@@ -764,7 +766,42 @@ auto page = db.set&lt;User&gt;()
     .order_by_desc(&amp;User::age)
     .paginate(1, 20); // Parameterized SQL COUNT(*) + LIMIT/OFFSET -&gt; JSON Page&lt;User&gt;!</code></pre>
 
-      <h3>7. Kubernetes Health Probes &amp; Prometheus Metrics</h3>
+      <h3 id="guide-blade">7. Laravel Blade Templates (<code>goforge::blade</code>) &amp; Livewire UI (<code>goforge::live</code>)</h3>
+      <p>
+        Write clean HTML in real <code>.blade.html</code> files (with automatic XSS escaping, layouts <code>@extends</code>/<code>@section</code>/<code>@yield</code>, <code>@include</code>, <code>@if</code>/<code>@unless</code>/<code>@forelse</code>/<code>@selected</code>, and <strong>live hot-reload</strong>) paired with server-driven Livewire components (<code>gf-click</code>, <code>gf-submit</code>, <code>gf-model</code>, <code>gf-poll</code>) powered by the built-in ~3 KB DOM-morphing client at <code>/__goforge/live.js</code>:
+      </p>
+      <pre><code>&lt;!-- views/dashboard.blade.html --&gt;
+@extends('layouts.app')
+@section('content')
+  &lt;h1&gt;Orders ({{ count }})&lt;/h1&gt;
+  @forelse(items as item)
+    &lt;div class="row @if(loop.first)active@endif"&gt;
+      #{{ loop.iteration }} {{ item.title }}
+      &lt;button gf-click="remove" gf-arg-id="{{ item.id }}"&gt;Delete&lt;/button&gt;
+    &lt;/div&gt;
+  @empty
+    &lt;p&gt;No items yet&lt;/p&gt;
+  @endforelse
+@endsection</code></pre>
+      <pre><code class="lang-cpp">class DashboardPage final : public goforge::live::BladeComponent {
+    std::vector&lt;std::string&gt; items_{"Wire Blade", "Ship v0.5.0"};
+public:
+    explicit DashboardPage(goforge::blade::BladeEngine&amp; blade) : BladeComponent(&amp;blade) {}
+    std::string view_name() const override { return "dashboard"; } // loads views/dashboard.blade.html
+    void on_event(const goforge::live::ActionEvent&amp; ev) override {
+        if (ev.name == "remove") notify("Removed #" + ev.arg_or("id"));
+    }
+    goforge::Json view_data() const override {
+        return goforge::H{{"count", items_.size()}, {"items", items_}};
+    }
+};
+
+auto app = goforge::WebApp::create({.port = 8080}).use_defaults();
+app.blade().set_views_dir("views", /*hot_reload=*/true); // Edit .blade.html -&gt; instant refresh!
+app.live&lt;DashboardPage, goforge::blade::BladeEngine&gt;("/");
+app.run();</code></pre>
+
+      <h3>8. Kubernetes Health Probes &amp; Prometheus Metrics</h3>
       <pre><code class="lang-cpp">health.add_check("postgres", [&amp;]() -&gt; goforge::obs::HealthCheckResult {
     return db.is_alive()
         ? goforge::obs::HealthCheckResult{true, "pool healthy"}
@@ -913,24 +950,26 @@ health.mount(router, metrics);</code></pre>
 
     <!-- TESTS -->
     <section id="tests">
-      <h2>48 Automated Verification Tests (7 Suites)</h2>
+      <h2>51 Automated Verification Tests (8 Suites)</h2>
       <pre><code>Test project C:/Users/nazer/OneDrive/Desktop/goforge/build
     Start 1: goforge_stage1_tests                (11 tests: Lifetimes, Transient Safety, Auto-DI, Cycles, Captive, Lifecycle, BlockingPool, Signal Teardown)
-1/7 Test #1: goforge_stage1_tests ..............   Passed
+1/8 Test #1: goforge_stage1_tests ..............   Passed
     Start 2: goforge_stage2_tests                (8 tests: Native gorun::net HTTP/1.1 Keep-Alive, RFC 9112 Smuggling Hardening, 300 concurrent load)
-2/7 Test #2: goforge_stage2_tests ..............   Passed
+2/8 Test #2: goforge_stage2_tests ..............   Passed
     Start 3: goforge_stage3_tests                (8 tests: Trie Router, Groups, DI Handlers, Recovery, Timeout, RateLimit)
-3/7 Test #3: goforge_stage3_tests ..............   Passed
+3/8 Test #3: goforge_stage3_tests ..............   Passed
     Start 4: goforge_stage4_tests                (4 tests: JSON Logger, Metrics p50/p99/Prometheus, /healthz, /readyz)
-4/7 Test #4: goforge_stage4_tests ..............   Passed
+4/8 Test #4: goforge_stage4_tests ..............   Passed
     Start 5: goforge_stage5_json_tests           (6 tests: goforge::H, GOFORGE_JSON_DTO, std::optional, 400/422 validation)
-5/7 Test #5: goforge_stage5_json_tests .........   Passed
+5/8 Test #5: goforge_stage5_json_tests .........   Passed
     Start 6: goforge_stage6_ergonomics_query     (6 tests: WebApp, Controllers, Typed Extractors, bool params, paginate overflow guard, Query AST)
-6/7 Test #6: goforge_stage6_ergonomics_query ...   Passed
+6/8 Test #6: goforge_stage6_ergonomics_query ...   Passed
     Start 7: goforge_stage7_orm_tests            (5 tests: Multi-Dialect SQL AST Compiler, SQLite 3 empty BLOB/TEXT, DbContext, UoW, Migrations, REST)
-7/7 Test #7: goforge_stage7_orm_tests ..........   Passed
+7/8 Test #7: goforge_stage7_orm_tests ..........   Passed
+    Start 8: goforge_stage8_live_ui_tests        (3 tests: XSS Escaping, Livewire SSR/Actions/Sessions, Laravel Blade Engine &amp; BladeComponent)
+8/8 Test #8: goforge_stage8_live_ui_tests ......   Passed
 
-100% tests passed out of 7 (48/48 tests in 2.24 sec, 0 warnings under -Wall -Wextra -Wpedantic, 0 Asio dependencies)</code></pre>
+100% tests passed out of 8 (51/51 tests in 1.50 sec, 0 warnings under -Wall -Wextra -Wpedantic, 0 Asio dependencies)</code></pre>
     </section>
 
     <!-- CHANGELOG -->
@@ -938,17 +977,17 @@ health.mount(router, metrics);</code></pre>
       <h2>Release Notes &amp; Changelog</h2>
       <div class="grid-2">
         <div class="card card-green">
-          <h4>v0.4.1 &mdash; Security, Memory Safety &amp; ORM Hardening (2026-12-01)</h4>
+          <h4>v0.5.0 &mdash; Laravel Blade Templates &amp; Livewire Server-Driven UI (2026-12-01)</h4>
           <p>
-            <strong>DI &amp; Lifecycle:</strong> Prevented dangling references on <code>Lifetime::Transient</code> reference resolution, pinned transient parameters in <code>invoke()</code> / <code>Router</code>, guarded default-constructed <code>ServiceProvider</code>, and tracked <code>App::run_until_signal()</code> polling in <code>bg_wg_</code> with signal handler restoration.<br/>
-            <strong>HTTP &amp; Web:</strong> Rejected duplicate <code>Content-Length</code>, <code>Transfer-Encoding</code>, and invalid header names (RFC 9112); added <code>param_as&lt;bool&gt;()</code> / <code>query_as&lt;bool&gt;()</code> and <code>nullptr</code> <code>const char*</code> return guard.<br/>
-            <strong>SQLite &amp; ORM:</strong> Guarded empty <code>BLOB</code>/<code>TEXT</code> columns against UB, fixed MySQL <code>OFFSET</code> without <code>LIMIT</code>, escaped SQL identifiers, and eliminated <code>size_t</code> overflow in <code>paginate()</code>.
+            <strong>Blade Engine (<code>goforge::blade</code>):</strong> Full AST template compiler supporting <code>{{ expr }}</code> (auto XSS escape), <code>{!! raw !!}</code>, <code>@if/@elseif/@else/@endif</code>, <code>@unless</code>, <code>@isset</code>, <code>@empty</code>, <code>@foreach/@forelse</code> (<code>loop.*</code>), <code>@selected/@checked/@disabled</code>, <code>@extends/@section/@yield/@include</code>, dot-notation view loading, and <strong>live hot-reload</strong>.<br/>
+            <strong>Livewire UI (<code>goforge::live</code>):</strong> Stateful C++20 <code>Component</code> / <code>BladeComponent</code> with DI injection, <code>WebApp::blade()</code> &amp; <code>WebApp::live&lt;Comp&gt;()</code>, and built-in ~3 KB DOM-morphing runtime (<code>/__goforge/live.js</code>).
           </p>
         </div>
         <div class="card card-accent">
-          <h4>v0.4.0 &mdash; Native <code>gorun::net</code> &amp; EF-Style ORM (2026-11-22)</h4>
+          <h4>v0.4.1 &mdash; Security, Memory Safety &amp; ORM Hardening (2026-12-01)</h4>
           <p>
-            Removed Standalone Asio completely in favor of native <code>gorun::net</code> (IOCP / epoll / kqueue), reaching <strong>142,643 req/s</strong> and <strong>69 us p50</strong>. Added <code>goforge::data</code> EF-style <code>DbContext</code> / <code>DbSet&lt;T&gt;</code> ORM, multi-dialect SQL AST compiler (SQLite, Postgres, MySQL), embedded SQLite 3 driver, <code>WebApp</code> facade, zero-lambda controllers, vcpkg &amp; Conan 2.0 packaging.
+            <strong>DI &amp; Lifecycle:</strong> Prevented dangling references on <code>Lifetime::Transient</code> reference resolution, pinned transient parameters in <code>invoke()</code> / <code>Router</code>, guarded default-constructed <code>ServiceProvider</code>, and tracked <code>App::run_until_signal()</code> polling in <code>bg_wg_</code>.<br/>
+            <strong>HTTP &amp; ORM:</strong> Rejected duplicate <code>Content-Length</code> / invalid headers (RFC 9112), added <code>param_as&lt;bool&gt;()</code>, guarded empty SQLite <code>BLOB</code>/<code>TEXT</code>, escaped SQL identifiers, and eliminated <code>paginate()</code> overflow.
           </p>
         </div>
       </div>
@@ -1395,7 +1434,74 @@ int main() {
         ]
       },
       {
-        filename: "playground/05_custom_sandbox.cpp",
+        filename: "playground/07_blade_livewire_ui.cpp",
+        code: `#include <iostream>
+#include <string>
+#include <vector>
+#include "goforge/goforge.hpp"
+
+using namespace goforge;
+
+class TodoBladePage final : public live::BladeComponent {
+    std::vector<std::string> items_{"Build Blade Engine", "Wire Livewire Actions"};
+public:
+    explicit TodoBladePage(blade::BladeEngine& blade) : BladeComponent(&blade) {}
+    std::string view_name() const override { return "todos"; }
+    std::string page_title() const override { return "goforge Blade + Livewire"; }
+
+    void on_event(const live::ActionEvent& ev) override {
+        if (ev.name == "add") {
+            auto title = ev.input_or("title");
+            if (!title.empty()) {
+                items_.push_back(title);
+                notify("Added: " + title);
+            }
+        }
+    }
+
+    Json view_data() const override {
+        return H{{"total", items_.size()}, {"items", items_}};
+    }
+};
+
+int main() {
+    auto app = WebApp::create({.port = 0});
+    app.blade().add_template("layouts.app", R"(<shell title="@yield('title')">@yield('body')</shell>)");
+    app.blade().add_template("todos", R"(
+@extends('layouts.app')
+@section('title', 'Live Todos')
+@section('body')
+<h2>Todos ({{ total }})</h2>
+<ul>
+@forelse(items as it)
+  <li class="row @if(loop.first)active@endif">{{ loop.iteration }}. {{ it }}</li>
+@empty
+  <li>Empty</li>
+@endforelse
+</ul>
+@endsection)");
+    app.live<TodoBladePage, blade::BladeEngine>("/todos");
+
+    http::HttpRequest r1; r1.method = "GET"; r1.path = "/todos";
+    auto page = app.dispatch(r1);
+    const std::string sid = page.headers.get_or("X-GF-Live-Session");
+    std::cout << "[SSR HTML] HTTP " << page.status << " session=" << sid << "\\n";
+
+    http::HttpRequest r2;
+    r2.method = "POST"; r2.path = "/__goforge/live/action";
+    r2.body = Json{{"session_id", sid}, {"action", "add"}, {"inputs", {{"title", "Release v0.5.0"}}}}.dump();
+    auto act = app.dispatch(r2);
+    auto j = Json::parse(act.body);
+    std::cout << "[Livewire Action] toast=" << j["toast"] << "\\n" << j["html"].get<std::string>() << "\\n";
+}`,
+        trace: [
+          { type: "info", text: "[SSR HTML] HTTP 200 session=gfl_1" },
+          { type: "ok",   text: "[Livewire Action] toast=\"Added: Release v0.5.0\"" },
+          { type: "sched",text: "<shell title=\"Live Todos\"><h2>Todos (3)</h2><ul><li class=\"row active\">1. Build Blade Engine</li>...<li>3. Release v0.5.0</li></ul></shell>" }
+        ]
+      },
+      {
+        filename: "playground/08_custom_sandbox.cpp",
         code: `#include <iostream>
 #include <string>
 #include "goforge/goforge.hpp"

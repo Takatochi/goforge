@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(goforge VERSION 0.4.1 LANGUAGES C CXX)
+project(goforge VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -155,6 +155,10 @@ if(GOFORGE_BUILD_TESTS)
     add_executable(goforge_stage7_orm_tests tests/test_stage7_orm_data.cpp)
     target_link_libraries(goforge_stage7_orm_tests PRIVATE goforge::goforge)
     add_test(NAME goforge_stage7_orm_tests COMMAND goforge_stage7_orm_tests)
+
+    add_executable(goforge_stage8_live_ui_tests tests/test_stage8_live_ui.cpp)
+    target_link_libraries(goforge_stage8_live_ui_tests PRIVATE goforge::goforge)
+    add_test(NAME goforge_stage8_live_ui_tests COMMAND goforge_stage8_live_ui_tests)
 endif()
 
 if(GOFORGE_BUILD_EXAMPLES)
