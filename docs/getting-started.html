@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Getting Started &amp; Installation — goforge v0.5.1 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Prologue &amp; Getting Started</span> / <strong>Getting Started &amp; Installation</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">C++20 / C++23</span>
+        <span class="badge badge-green">Header-Only (0 Asio)</span>
+        <span class="badge badge-purple">Linux &bull; macOS &bull; Windows</span>
+        <span class="badge badge-amber">5-Minute Quickstart</span>
+      </div>
+      <h1>Getting Started with <code>goforge</code></h1>
+      <p>
+        Everything you need to go from an empty folder to a high-concurrency C++20 web service with DI, SQLite ORM,
+        Laravel Blade templates, and Livewire UI in under five minutes.
+      </p>
+    </div>
+
+    <section id="requirements">
+      <h2>1. Compiler &amp; Platform Requirements</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Platform</th><th>Tested Compilers</th><th>Native Async NetPoller (<code>gorun::net</code>)</th><th>Link Libraries</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Linux (x64 / ARM64)</strong></td><td>GCC 12+, Clang 16+</td><td><code>epoll</code> + <code>eventfd</code></td><td><code>-pthread</code> (+ <code>-lsqlite3</code> if SQLite enabled)</td></tr>
+            <tr><td><strong>macOS (Apple Silicon / Intel)</strong></td><td>Apple Clang 15+, Homebrew GCC</td><td><code>kqueue</code></td><td><code>-pthread</code> (+ <code>-lsqlite3</code>)</td></tr>
+            <tr><td><strong>Windows (x64)</strong></td><td>MinGW GCC 13&ndash;16, MSVC 2022+</td><td>Windows <code>IOCP</code> (<code>GetQueuedCompletionStatusEx</code>)</td><td><code>ws2_32</code>, <code>mswsock</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="installation">
+      <h2>2. Six Ways to Install <code>goforge v0.5.1</code></h2>
+      <div data-tab-group>
+        <div class="tab-bar">
+          <button type="button" class="tab-btn active" data-tab="fetch">1. CMake FetchContent</button>
+          <button type="button" class="tab-btn" data-tab="single">2. Single-Header</button>
+          <button type="button" class="tab-btn" data-tab="submod">3. Git Submodule</button>
+          <button type="button" class="tab-btn" data-tab="install">4. CMake Install</button>
+          <button type="button" class="tab-btn" data-tab="vcpkg">5. vcpkg</button>
+          <button type="button" class="tab-btn" data-tab="conan">6. Conan 2.0</button>
+        </div>
+
+        <div data-tab-panel="fetch">
+          <p><strong>Recommended for CMake projects</strong> &mdash; automatically fetches <code>goforge v0.5.1</code>, <code>gorun v0.4.0</code>, <code>nlohmann/json v3.11.3</code>, and embedded SQLite 3:</p>
+          <pre><code>cmake_minimum_required(VERSION 3.20)
+project(my_service LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Optional: disable SQLite if you only need HTTP/DI/JSON/Blade/Livewire
+# set(GOFORGE_ENABLE_SQLITE OFF CACHE BOOL "" FORCE)
+
+include(FetchContent)
+FetchContent_Declare(
+    goforge
+    GIT_REPOSITORY https://github.com/Takatochi/goforge.git
+    GIT_TAG        v0.5.1
+)
+FetchContent_MakeAvailable(goforge)
+
+add_executable(my_service src/main.cpp)
+target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
+        </div>
+
+        <div data-tab-panel="single" style="display:none;">
+          <p>Drop in 3 single-header files with zero CMake required:</p>
+          <pre><code>mkdir -p include/goforge include/gorun include/nlohmann
+curl -fLo include/goforge/goforge.hpp \
+  https://raw.githubusercontent.com/Takatochi/goforge/v0.5.1/single_include/goforge/goforge.hpp
+curl -fLo include/gorun/gorun.hpp \
+  https://raw.githubusercontent.com/Takatochi/gorun/v0.4.0/single_include/gorun/gorun.hpp
+curl -fLo include/nlohmann/json.hpp \
+  https://raw.githubusercontent.com/nlohmann/json/v3.11.3/single_include/nlohmann/json.hpp
+
+# Linux / macOS:
+g++ -std=c++20 -O2 -pthread -Iinclude src/main.cpp -o my_service
+# Windows MinGW:
+g++ -std=c++20 -O2 -pthread -Iinclude src/main.cpp -o my_service.exe -lws2_32 -lmswsock
+# Windows MSVC:
+cl /std:c++20 /O2 /EHsc /Iinclude src/main.cpp ws2_32.lib mswsock.lib</code></pre>
+        </div>
+
+        <div data-tab-panel="submod" style="display:none;">
+          <pre><code>git submodule add https://github.com/Takatochi/gorun.git external/gorun
+git -C external/gorun checkout v0.4.0
+git submodule add https://github.com/Takatochi/goforge.git external/goforge
+git -C external/goforge checkout v0.5.1</code></pre>
+          <pre><code>set(GOFORGE_LOCAL_GORUN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/gorun" CACHE PATH "" FORCE)
+add_subdirectory(external/goforge)
+target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
+        </div>
+
+        <div data-tab-panel="install" style="display:none;">
+          <pre><code>git clone --branch v0.5.1 https://github.com/Takatochi/goforge.git
+cmake -S goforge -B goforge/build -DCMAKE_BUILD_TYPE=Release \
+  -DGOFORGE_BUILD_TESTS=OFF -DGOFORGE_BUILD_EXAMPLES=OFF -DGOFORGE_BUILD_BENCHMARKS=OFF \
+  -DGOFORGE_INSTALL=ON
+cmake --install goforge/build --prefix /usr/local</code></pre>
+          <pre><code>find_package(goforge 0.5.1 REQUIRED CONFIG)
+target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
+        </div>
+
+        <div data-tab-panel="vcpkg" style="display:none;">
+          <pre><code>vcpkg install goforge \
+  --overlay-ports=./gorun/packaging/vcpkg \
+  --overlay-ports=./goforge/packaging/vcpkg
+
+# Or core without SQLite 3:
+vcpkg install "goforge[core]" \
+  --overlay-ports=./gorun/packaging/vcpkg \
+  --overlay-ports=./goforge/packaging/vcpkg</code></pre>
+        </div>
+
+        <div data-tab-panel="conan" style="display:none;">
+          <pre><code>conan create gorun/packaging/conan --version=0.4.0 --build=missing
+conan create goforge/packaging/conan --version=0.5.1 --build=missing
+# Add goforge/0.5.1 to conanfile.txt [requires]</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="first-app">
+      <h2>3. Your First 5-Minute Application (API + Blade + Livewire)</h2>
+      <p>Create <code>main.cpp</code> and <code>views/home.blade.html</code> — one binary serves both typed JSON APIs and a reactive HTML dashboard:</p>
+      <pre><code class="lang-cpp">#include "goforge/goforge.hpp"
+using namespace goforge;
+
+struct GreetingDto {
+    std::string message;
+    int visits{0};
+};
+GOFORGE_JSON_DTO(GreetingDto, message, visits)
+
+class HomePage final : public live::BladeComponent {
+    int clicks_{0};
+public:
+    explicit HomePage(blade::BladeEngine& blade) : BladeComponent(&amp;blade) {}
+    std::string view_name() const override { return "home"; }
+    std::string page_title() const override { return "My First goforge App"; }
+    void on_event(const live::ActionEvent&amp; ev) override {
+        if (ev.name == "ping") { ++clicks_; notify("Clicked #" + std::to_string(clicks_)); }
+    }
+    Json view_data() const override { return H{{"clicks", clicks_}}; }
+};
+
+int main() {
+    auto app = WebApp::create({.host = "127.0.0.1", .port = 8080})
+        .use_defaults(); // recovery + metrics + JSON access log + /healthz, /readyz, /metrics
+
+    app.blade().set_views_dir("views", /*hot_reload=*/true);
+    app.live&lt;HomePage, blade::BladeEngine&gt;("/");
+
+    app.get("/api/ping", []() {
+        return GreetingDto{"pong from goforge v0.5.1", 1};
+    });
+
+    app.run(); // Graceful shutdown on Ctrl+C / SIGTERM!
+}</code></pre>
+
+      <pre><code>&lt;!-- views/home.blade.html --&gt;
+&lt;main style="font-family:sans-serif;max-width:520px;margin:60px auto;"&gt;
+  &lt;h1&gt;Hello from goforge Blade + Livewire!&lt;/h1&gt;
+  &lt;p&gt;Server clicks: &lt;strong&gt;{{ clicks }}&lt;/strong&gt;&lt;/p&gt;
+  &lt;button gf-click="ping"&gt;Click me (no page reload)&lt;/button&gt;
+&lt;/main&gt;</code></pre>
+    </section>
+
+    <section id="layouts">
+      <h2>4. Recommended Project Directory Layouts</h2>
+      <div class="grid-3">
+        <div class="card card-green">
+          <h4>Tier 1: Microservice</h4>
+          <pre><code>my_api/
+├── CMakeLists.txt
+└── src/main.cpp</code></pre>
+          <p>Ideal for high-throughput stateless APIs and sidecars using <code>WebApp</code>.</p>
+        </div>
+        <div class="card card-accent">
+          <h4>Tier 2: Full-Stack Web App</h4>
+          <pre><code>my_saas/
+├── CMakeLists.txt
+├── src/main.cpp
+├── views/
+│   ├── layouts/app.blade.html
+│   ├── partials/nav.blade.html
+│   └── dashboard.blade.html
+└── migrations/</code></pre>
+          <p>Blade + Livewire + SQLite WAL in one binary.</p>
+        </div>
+        <div class="card card-purple">
+          <h4>Tier 3: Clean Architecture</h4>
+          <pre><code>enterprise_svc/
+├── include/svc/
+│   ├── pkg/
+│   └── internal/
+│       ├── config/
+│       ├── entities/
+│       ├── infrastructure/
+│       ├── services/
+│       ├── usecases/
+│       ├── controllers/
+│       └── app/
+├── views/
+├── src/main.cpp
+└── tests/</code></pre>
+          <p>Full SOLID 5/5 layering (see <a href="./architecture.html">Architecture</a> &amp; <a href="./templates.html">Templates</a>).</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="options">
+      <h2>5. CMake Build Options &amp; Preprocessor Flags</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Option / Macro</th><th>Default</th><th>Effect</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>GOFORGE_ENABLE_SQLITE</code> / <code>GOFORGE_HAS_SQLITE</code></td><td><code>ON</code> / <code>1</code></td><td>Enables embedded SQLite 3 driver (<code>SqliteDriver</code>). Set <code>OFF</code> for zero-C-dependency builds.</td></tr>
+            <tr><td><code>GOFORGE_LOCAL_GORUN_DIR</code></td><td>auto-detects <code>../Rutine</code></td><td>Points CMake to a local <code>gorun</code> checkout instead of fetching over Git.</td></tr>
+            <tr><td><code>GOFORGE_BUILD_TESTS</code> / <code>_EXAMPLES</code> / <code>_BENCHMARKS</code></td><td><code>ON</code> when top-level</td><td>Automatically <code>OFF</code> when consumed via <code>FetchContent</code> or <code>add_subdirectory</code>.</td></tr>
+            <tr><td><code>GOFORGE_INSTALL</code></td><td><code>OFF</code></td><td>Generates CMake package config + install rules for <code>find_package(goforge CONFIG)</code>.</td></tr>
+            <tr><td><code>GORUN_DISABLE_NET</code></td><td>undefined</td><td>Omits TCP sockets / <code>HttpServer</code> while keeping <code>Router::dispatch()</code> and <code>WebApp::dispatch()</code> (used for Compiler Explorer sandboxes).</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./templates.html">Starter Templates</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

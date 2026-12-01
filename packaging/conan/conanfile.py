@@ -9,7 +9,7 @@ required_conan_version = ">=2.0"
 
 class GoforgeConan(ConanFile):
     name = "goforge"
-    version = "0.5.0"
+    version = "0.5.1"
     description = (
         "Header-only C++20/23 web, Uber Fx-style DI, Gin-style router, fluent Query AST, "
         "EF-style ORM, and Laravel Blade + Livewire UI framework built 100% natively on gorun."

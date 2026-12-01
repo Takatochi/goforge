@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EF-Style ORM, SQL Compiler &amp; SQLite 3 (data/) — goforge v0.5.1 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Query &amp; Database ORM</span> / <strong>07. EF-Style ORM &amp; SQLite 3</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/data/driver.hpp</span>
+        <span class="badge">include/goforge/data/sql_compiler.hpp</span>
+        <span class="badge">include/goforge/data/db_context.hpp</span>
+        <span class="badge">include/goforge/data/sqlite_driver.hpp</span>
+      </div>
+      <h1>07. EF-Style ORM (<code>DbContext</code>, <code>DbSet&lt;T&gt;</code>), Multi-Dialect SQL Compiler &amp; SQLite 3</h1>
+      <p>
+        Compile the exact same <code>goforge::query</code> Expression Trees into 100% parameterized SQL across <strong>SQLite</strong>,
+        <strong>PostgreSQL</strong>, and <strong>MySQL</strong> with zero SQL injection, Unit of Work atomic transactions, automatic ID backfill,
+        versioned migrations, and re-entrant <code>BlockingPool</code> offloading.
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#dialects">1. Multi-Dialect SQL AST Compiler Matrix</a></li>
+        <li><a href="#dbset">2. DbSet&lt;T&gt; Fluent Queries &amp; Immediate Mutations</a></li>
+        <li><a href="#uow">3. DbContext Unit of Work, Transactions &amp; Migrations</a></li>
+        <li><a href="#sqlite">4. Embedded SqliteDriver Pragmas &amp; Thread Safety</a></li>
+        <li><a href="#offload">5. Re-Entrant BlockingPool Offloading</a></li>
+      </ul>
+    </div>
+
+    <section id="dialects">
+      <h2>1. Multi-Dialect SQL AST Compiler (<code>SqlCompiler</code>)</h2>
+      <p>All literal values are emitted as typed bind parameters (<code>SqlValue</code> variant: <code>monostate</code>, <code>int64_t</code>, <code>double</code>, <code>bool</code>, <code>std::string</code>). Identifiers are escaped per dialect to prevent identifier injection.</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>SQL Feature</th><th><code>SqlDialect::SQLite</code></th><th><code>SqlDialect::Postgres</code></th><th><code>SqlDialect::MySQL</code></th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Identifier Quoting</strong></td><td><code>"col"</code> (<code>"</code> &rarr; <code>""</code>)</td><td><code>"col"</code> (<code>"</code> &rarr; <code>""</code>)</td><td><code>`col`</code> (<code>`</code> &rarr; <code>``</code>)</td></tr>
+            <tr><td><strong>Bind Placeholders</strong></td><td><code>?1</code>, <code>?2</code>, ...</td><td><code>$1</code>, <code>$2</code>, ...</td><td><code>?</code></td></tr>
+            <tr><td><strong>Primary Key (<code>id</code>)</strong></td><td><code>INTEGER PRIMARY KEY AUTOINCREMENT</code></td><td><code>BIGSERIAL PRIMARY KEY</code></td><td><code>BIGINT AUTO_INCREMENT PRIMARY KEY</code></td></tr>
+            <tr><td><strong>Scalar DDL Types</strong></td><td><code>INTEGER</code> / <code>REAL</code> / <code>TEXT</code></td><td><code>BOOLEAN</code> / <code>BIGINT</code> / <code>DOUBLE PRECISION</code> / <code>TEXT</code></td><td><code>INTEGER</code> / <code>BIGINT</code> / <code>REAL</code> / <code>TEXT</code></td></tr>
+            <tr><td><strong>Case-Insensitive <code>icontains</code></strong></td><td><code>LOWER(c) LIKE LOWER(?n) ESCAPE '\'</code></td><td><code>c ILIKE $n ESCAPE '\'</code></td><td><code>LOWER(c) LIKE LOWER(?) ESCAPE '\'</code></td></tr>
+            <tr><td><strong><code>OFFSET</code> Without <code>LIMIT</code></strong></td><td><code>LIMIT -1 OFFSET N</code></td><td><code>LIMIT ALL OFFSET N</code></td><td><code>LIMIT 18446744073709551615 OFFSET N</code></td></tr>
+            <tr><td><strong><code>INSERT</code> Auto-ID</strong></td><td><code>DEFAULT VALUES</code> if empty</td><td>Appends <code>RETURNING "id"</code></td><td><code>() VALUES ()</code> if empty</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><strong>LIKE Escaping:</strong> <code>Contains</code>/<code>IContains</code>/<code>StartsWith</code>/<code>EndsWith</code> automatically escape <code>%</code>, <code>_</code>, and <code>\</code> with <code>\</code> before wrapping with wildcards. Empty <code>.in({})</code> compiles to <code>1 = 0</code> (or <code>1 = 1</code> for <code>not_in</code>). Hydration uses compile-time <code>std::apply</code> over <code>EntityMeta&lt;T&gt;::fields()</code> with zero runtime reflection.</p>
+    </section>
+
+    <section id="dbset">
+      <h2>2. <code>DbSet&lt;T&gt;</code> Fluent Queries, SQL Inspection &amp; Mutations</h2>
+      <p>Every builder method on <code>DbSet&lt;T&gt;</code> is <code>const</code> and returns an immutable copy, allowing safe base-query reuse:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Group</th><th>Methods</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Builders</strong></td><td><code>where(expr)</code> (chains with <code>AND</code>), <code>order_by(key)</code>, <code>order_by_desc(key)</code>, <code>then_by(key)</code>, <code>then_by_desc(key)</code>, <code>skip(n)</code>, <code>take(n)</code></td></tr>
+            <tr><td><strong>SQL Inspection</strong></td><td><code>to_sql()</code>, <code>to_count_sql()</code>, <code>to_delete_sql()</code> &mdash; returns <code>CompiledQuery{sql, params}</code> without hitting the DB (pair with <code>RecordingDbDriver</code> in tests).</td></tr>
+            <tr><td><strong>Queries</strong></td><td><code>to_vec()</code>, <code>first([expr])</code>, <code>find(id)</code>, <code>count([expr])</code>, <code>any([expr])</code>, <code>paginate(page, page_size)</code> (skips item SELECT if <code>total == 0</code> or page &gt; <code>total_pages</code>).</td></tr>
+            <tr><td><strong>Unit of Work Staging</strong></td><td><code>add(T&amp; entity)</code> (auto-backfills <code>entity.id</code> on <code>save_changes()</code>), <code>add(const T&amp;)</code>, <code>update(const T&amp;)</code>, <code>remove(id)</code>, <code>remove(entity)</code>.</td></tr>
+            <tr><td><strong>Immediate Mutations</strong></td><td><code>insert_now(T&amp;)</code>, <code>update_now(const T&amp;)</code>, <code>remove_now(id)</code>, <code>delete_where([expr])</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="uow">
+      <h2>3. <code>DbContext</code> Unit of Work, Transactions &amp; Versioned Migrations</h2>
+      <pre><code class="lang-cpp">auto sqlite = goforge::data::SqliteDriver::open("app.db");
+goforge::data::DbContext db(sqlite, blocking_pool);
+
+// 1. Versioned idempotent migrations (creates _goforge_migrations table automatically)
+std::size_t applied = db.migrate({
+    { .version = "001", .name = "create_users", .up_sql = {
+        goforge::data::SqlCompiler::build_create_table_sql&lt;User&gt;(goforge::data::SqlDialect::SQLite)
+    }},
+    { .version = "002", .name = "index_email", .up_sql = {
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email);"
+    }}
+});
+
+// 2. Unit of Work: stage multiple operations -&gt; 1 atomic transaction
+User alice{0, "Alice", "alice@example.com", "admin", 29, true, std::nullopt};
+db.add(alice);
+db.save_changes(); // BEGIN -&gt; INSERT -&gt; COMMIT, and alice.id is now populated!
+
+// 3. Explicit atomic transaction block (auto-ROLLBACK on exception, returns result!)
+auto count = db.transaction([&amp;]() {
+    db.execute_raw("UPDATE users SET active = 1 WHERE id = ?1", {alice.id});
+    return db.set&lt;User&gt;().count(goforge::query::col(&amp;User::active) == true);
+});</code></pre>
+      <p>
+        Other <code>DbContext</code> methods: <code>ensure_created&lt;Models...&gt;()</code>, <code>pending_changes()</code>, <code>discard_changes()</code>,
+        <code>execute_raw(sql, params)</code>, <code>query_raw(sql, params)</code>, <code>dialect()</code>, <code>driver()</code>.
+      </p>
+    </section>
+
+    <section id="sqlite">
+      <h2>4. Embedded <code>SqliteDriver</code> — Pragmas, Timeouts &amp; Locking</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Setting / Behavior</th><th>Exact Value</th><th>Why It Matters</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Open Flags</strong></td><td><code>SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX</code></td><td>Full serialized SQLite safety out of the box.</td></tr>
+            <tr><td><strong>Busy Timeout</strong></td><td><code>sqlite3_busy_timeout(db_, 5000)</code> (<strong>5000 ms</strong>)</td><td>Eliminates transient <code>SQLITE_BUSY</code> errors under multi-process / concurrent WAL writes.</td></tr>
+            <tr><td><strong>Foreign Keys</strong></td><td><code>PRAGMA foreign_keys = ON;</code> (always)</td><td>Enforces referential integrity on both <code>:memory:</code> and file databases.</td></tr>
+            <tr><td><strong>File-Backed WAL</strong></td><td><code>PRAGMA journal_mode = WAL;</code><br/><code>PRAGMA synchronous = NORMAL;</code></td><td>Enabled automatically for file paths (skipped for <code>:memory:</code> / <code>mode=memory</code>) for high-throughput crash-safe writes.</td></tr>
+            <tr><td><strong>Connection Lock</strong></td><td><code>std::recursive_mutex mtx_</code></td><td>Held across <code>execute()</code>, <code>query()</code>, and the entire <code>with_transaction()</code> block so concurrent <code>BlockingPool</code> threads never interleave <code>BEGIN</code>/<code>COMMIT</code> on a shared connection, while nested queries inside a transaction re-enter cleanly.</td></tr>
+            <tr><td><strong>Empty BLOB/TEXT Guard</strong></td><td>Guarded against <code>nullptr</code> / 0-byte pointer</td><td>Prevents <code>std::string(nullptr, 0)</code> UB on empty SQLite columns.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="offload">
+      <h2>5. Re-Entrant <code>BlockingPool</code> Offloading</h2>
+      <div class="callout perf">
+        <div class="callout-title">Deadlock-Free Nested Transactions on BlockingPool</div>
+        When constructed with a <code>BlockingPool&amp;</code>, every <code>DbContext</code> / <code>DbSet</code> operation automatically routes through <code>pool_-&gt;run(...)</code> so <code>gorun</code> M:N worker threads never block.
+        Inside <code>db.transaction([&amp;]{ ... })</code>, a <code>thread_local int pool_reentrancy_depth</code> counter (managed by RAII <code>DepthGuard</code>) detects that execution is already on a <code>BlockingPool</code> thread and runs nested queries inline &mdash; completely preventing thread-pool starvation deadlocks even when <code>blocking_pool_threads == 1</code>.
+      </div>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

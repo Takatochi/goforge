@@ -2,6 +2,28 @@
 
 All notable changes to `goforge` are documented in this file.
 
+## [v0.5.1] - 2026-12-02
+
+### Added
+- **Laravel / Go-Scale 19-Page Documentation Portal (`docs/`):**
+  - Built a 3-column dark Darcula documentation site (`docs/docs.css`, `docs/docs.js`) featuring a left module sidebar, right sticky scrollspy Table of Contents, responsive mobile drawer, `Prev`/`Next` navigation, C++20 syntax highlighting, and 1-click code copy buttons.
+  - Added **Ctrl+K / `/` instant global full-text search** backed by auto-generated `docs/search-index.js` (`scripts/build_docs_search_index.py`, indexing 126 sections, classes, directives, and recipes across all 19 pages).
+  - Created **18 dedicated deep-dive pages** covering every header and concept:
+    - Prologue & Guides: `getting-started.html`, `architecture.html`
+    - Core, HTTP & Web: `di.html`, `lifecycle.html`, `http.html`, `router.html`, `webapp-json.html`
+    - Data & UI: `query.html`, `orm.html`, `blade.html`, `livewire.html`
+    - Security, Testing & Operations: `security.html`, `testing.html`, `observability.html`, `deployment.html`, `benchmarks.html` (microsecond-by-microsecond request anatomy)
+    - Recipes & Boilerplates: `cookbook.html` (8 production recipes) and `templates.html` (interactive tabbed viewer + 1-click Copy/Download)
+- **4 Verified Ready-to-Build Starter Project Templates (`templates/`):**
+  - `templates/01-minimal-api/` — 30-line high-speed JSON API with DTO validation (no SQLite dependency).
+  - `templates/02-rest-sqlite-crud/` — Full EF-style SQLite 3 ORM CRUD API with search & pagination.
+  - `templates/03-blade-livewire-dashboard/` — Laravel Blade layouts (`views/*.blade.html`) + Livewire 3s polling dashboard with live hot-reload.
+  - `templates/04-clean-architecture-service/` — Enterprise SOLID 5/5 `AppBuilder` microservice + multi-stage non-root `Dockerfile`.
+  - All 4 templates syntax-checked with `GCC -std=c++20 -Wall -Wextra -Wpedantic` (0 warnings).
+
+### Changed
+- Updated `README.md`, `docs/index.html`, CMake version, and Conan/vcpkg package metadata to `v0.5.1`.
+
 ## [v0.5.0] - 2026-12-01
 
 ### Added

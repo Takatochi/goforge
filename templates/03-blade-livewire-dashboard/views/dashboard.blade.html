@@ -1,0 +1,29 @@
+@extends('layouts.app')
+@section('heading', 'Live Task Board')
+@section('content')
+  <p style="color:#9ca3af;margin-bottom:16px;">
+    Completed <strong>{{ done_count }}</strong> of <strong>{{ total }}</strong> tasks &middot; auto-syncs every 3s
+  </p>
+
+  <form gf-submit="add" style="display:flex;gap:8px;margin-bottom:20px;">
+    <input name="title" gf-model="title" value="{{ draft }}" placeholder="New task title..."
+           style="flex:1;padding:10px 12px;border-radius:8px;border:1px solid #2d3b52;background:#111827;color:#f3f4f6;" />
+    <button type="submit" style="padding:10px 16px;border-radius:8px;border:none;background:#38bdf8;color:#0b0f17;font-weight:700;cursor:pointer;">
+      + Add Task
+    </button>
+  </form>
+
+  @forelse(items as it)
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#161f33;border:1px solid #1f2937;border-radius:10px;margin-bottom:8px;">
+      <span style="@if(it.done)text-decoration:line-through;color:#6b7280;@endif">
+        #{{ loop.iteration }} {{ it.title }}
+      </span>
+      <button type="button" gf-click="toggle" gf-arg-id="{{ it.id }}"
+              style="padding:6px 12px;border-radius:6px;border:1px solid #2d3b52;background:#111827;color:#34d399;cursor:pointer;">
+        @if(it.done)Reopen@elseComplete@endif
+      </button>
+    </div>
+  @empty
+    <p style="color:#9ca3af;">No tasks yet &mdash; add your first task above!</p>
+  @endforelse
+@endsection

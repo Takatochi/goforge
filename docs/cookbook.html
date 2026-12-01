@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Production Cookbook &amp; Recipes — goforge v0.5.1 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Cookbook &amp; Boilerplates</span> / <strong>15. Production Cookbook</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">8 Battle-Tested Recipes</span>
+        <span class="badge badge-green">Copy-Paste Ready C++20</span>
+        <span class="badge badge-purple">Zero External Dependencies</span>
+      </div>
+      <h1>15. Production Cookbook &amp; Architectural Recipes</h1>
+      <p>
+        Ready-to-use C++20 patterns for real production workloads built on <code>goforge v0.5.1</code>:
+        CORS &amp; Request IDs, atomic Idempotency Keys, multi-tenant Scoped DI, background Outbox workers,
+        Circuit Breakers, custom SQL drivers, live-polling Blade dashboards, and safe static file serving.
+      </p>
+    </div>
+
+    <section id="cors">
+      <h2>Recipe 1: CORS, Security Headers &amp; <code>X-Request-Id</code> Middleware</h2>
+      <pre><code class="lang-cpp">goforge::web::HandlerFunc cors_and_request_id(std::string allowed_origin) {
+    static std::atomic&lt;std::uint64_t&gt; seq{1};
+    return [origin = std::move(allowed_origin)](goforge::web::HttpContext&amp; c) {
+        std::string req_id = c.header_or("X-Request-Id");
+        if (req_id.empty()) req_id = "req_" + std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+
+        c.set("request_id", req_id);
+        c.set_header("X-Request-Id", req_id)
+         .set_header("Access-Control-Allow-Origin", origin)
+         .set_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key")
+         .set_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+         .set_header("X-Content-Type-Options", "nosniff");
+
+        if (c.method() == "OPTIONS") { c.no_content(); c.abort(); return; }
+        c.next();
+    };
+}</code></pre>
+    </section>
+
+    <section id="idempotency">
+      <h2>Recipe 2: Concurrent Atomic Idempotency Keys (Payment-Grade)</h2>
+      <p>Deduplicate 20+ simultaneous client retries on <code>POST /payments</code> using per-key <code>gorun::Mutex</code> slots (zero OS thread blocking):</p>
+      <pre><code class="lang-cpp">class IdempotencyGuard {
+    gorun::Mutex table_mtx_;
+    std::unordered_map&lt;std::string, std::shared_ptr&lt;gorun::Mutex&gt;&gt; key_locks_;
+    std::unordered_map&lt;std::string, std::string&gt; cached_responses_;
+public:
+    std::string execute_once(const std::string&amp; key, std::function&lt;std::string()&gt; fn) {
+        std::shared_ptr&lt;gorun::Mutex&gt; key_mtx;
+        {
+            std::lock_guard lk(table_mtx_);
+            if (auto it = cached_responses_.find(key); it != cached_responses_.end()) return it-&gt;second;
+            auto&amp; slot = key_locks_[key];
+            if (!slot) slot = std::make_shared&lt;gorun::Mutex&gt;();
+            key_mtx = slot;
+        }
+        std::lock_guard key_lk(*key_mtx); // Concurrent retries for SAME key park cooperatively here!
+        {
+            std::lock_guard lk(table_mtx_);
+            if (auto it = cached_responses_.find(key); it != cached_responses_.end()) return it-&gt;second;
+        }
+        std::string result = fn();
+        std::lock_guard lk(table_mtx_);
+        cached_responses_[key] = result;
+        return result;
+    }
+};</code></pre>
+    </section>
+
+    <section id="multi-tenant">
+      <h2>Recipe 3: Multi-Tenant Request-Scoped Context (<code>Lifetime::Scoped</code>)</h2>
+      <pre><code class="lang-cpp">struct TenantContext {
+    std::string tenant_id{"public"};
+    std::string actor_id;
+};
+
+app.scoped&lt;TenantContext&gt;();
+
+auto api = app.group("/api/v1");
+api.use([](goforge::web::HttpContext&amp; c) {
+    auto&amp; tc = c.resolve&lt;TenantContext&gt;(); // Created fresh for THIS request, destroyed on exit!
+    tc.tenant_id = c.header_or("X-Tenant-Id", "default");
+    c.next();
+});
+
+api.get("/orders", [](goforge::web::HttpContext&amp; c, TenantContext&amp; tc, IOrderRepo&amp; repo) {
+    c.json(200, repo.list_for_tenant(tc.tenant_id));
+});</code></pre>
+    </section>
+
+    <section id="outbox">
+      <h2>Recipe 4: Cancellable Background Outbox / Cron Worker</h2>
+      <pre><code class="lang-cpp">app-&gt;spawn_background([&amp;db, &amp;logger](gorun::Context ctx) {
+    while (!ctx.is_canceled()) {
+        bool tick_elapsed = false;
+        gorun::select(
+            gorun::on_timeout(std::chrono::seconds(2), [&amp;]() { tick_elapsed = true; }),
+            ctx.on_done([]() {})
+        );
+        if (!tick_elapsed || ctx.is_canceled()) break;
+
+        auto pending = db.set&lt;OutboxEvent&gt;()
+            .where(goforge::query::col(&amp;OutboxEvent::sent) == false)
+            .take(50)
+            .to_vec();
+        for (const auto&amp; ev : pending) {
+            logger.info("outbox_dispatched", {{"id", std::to_string(ev.id)}});
+        }
+    }
+});</code></pre>
+    </section>
+
+    <section id="circuit-breaker">
+      <h2>Recipe 5: Circuit Breaker &amp; Automatic Failover</h2>
+      <pre><code class="lang-cpp">struct CircuitState {
+    std::atomic&lt;int&gt; consecutive_failures{0};
+    std::atomic&lt;bool&gt; open{false};
+    int threshold{3};
+
+    void record_failure() { if (++consecutive_failures &gt;= threshold) open.store(true); }
+    void record_success() { consecutive_failures.store(0); open.store(false); }
+};
+
+// Try operators ordered by priority + fee; skip open circuits automatically:
+for (auto&amp; op : ranked_operators) {
+    if (op.circuit.open.load()) continue;
+    auto res = op.adapter-&gt;authorize(req);
+    if (res.ok()) { op.circuit.record_success(); return res; }
+    op.circuit.record_failure(); // Fails over seamlessly to next healthy operator!
+}</code></pre>
+    </section>
+
+    <section id="custom-driver">
+      <h2>Recipe 6: Plugging in a Custom <code>IDbDriver</code> (e.g. PostgreSQL <code>libpq</code>)</h2>
+      <pre><code class="lang-cpp">class PostgresDriver final : public goforge::data::IDbDriver {
+public:
+    goforge::data::SqlDialect dialect() const noexcept override {
+        return goforge::data::SqlDialect::Postgres; // Auto-emits $1, $2, ILIKE, BIGSERIAL, RETURNING "id"!
+    }
+    goforge::data::ExecResult execute(const std::string&amp; sql, const std::vector&lt;goforge::data::SqlValue&gt;&amp; params) override {
+        // Bind params via PQexecParams and return {rows_affected, last_insert_id}
+        return {};
+    }
+    std::vector&lt;goforge::data::SqlRow&gt; query(const std::string&amp; sql, const std::vector&lt;goforge::data::SqlValue&gt;&amp; params) override {
+        // Hydrate SqlRow columns from PGresult
+        return {};
+    }
+};</code></pre>
+    </section>
+
+    <section id="live-dashboard">
+      <h2>Recipe 7: Auto-Polling Blade + Livewire Control Panel with Modal &amp; Toasts</h2>
+      <pre><code class="lang-cpp">class OpsDashboard final : public goforge::live::BladeComponent {
+    IMetricsService&amp; svc_;
+    bool modal_open_{false};
+public:
+    OpsDashboard(goforge::blade::BladeEngine&amp; b, IMetricsService&amp; s) : BladeComponent(&amp;b), svc_(s) {}
+    std::string view_name() const override { return "ops_dashboard"; }
+    std::uint32_t poll_interval_ms() const noexcept override { return 2500; } // Auto-sync every 2.5s!
+
+    void on_event(const goforge::live::ActionEvent&amp; ev) override {
+        if (ev.name == "open_modal") modal_open_ = true;
+        else if (ev.name == "close_modal") modal_open_ = false;
+        else if (ev.name == "restart_node") {
+            svc_.restart(ev.arg_or("node"));
+            notify("Restarted node " + ev.arg_or("node"));
+        }
+    }
+    goforge::Json view_data() const override {
+        return goforge::H{{"modal_open", modal_open_}, {"nodes", svc_.snapshot()}};
+    }
+};</code></pre>
+    </section>
+
+    <section id="static-files">
+      <h2>Recipe 8: Safe Static Asset Server with Path-Traversal Protection</h2>
+      <pre><code class="lang-cpp">const std::filesystem::path public_root = std::filesystem::weakly_canonical("public");
+
+app.get("/static/*filepath", [public_root](goforge::web::HttpContext&amp; c) {
+    auto rel = c.param_or("filepath");
+    if (rel.empty() || rel.find("..") != std::string::npos) {
+        c.error(403, "forbidden", "invalid path");
+        return;
+    }
+    auto full = std::filesystem::weakly_canonical(public_root / rel);
+    if (!full.string().starts_with(public_root.string()) || !std::filesystem::is_regular_file(full)) {
+        c.error(404, "not_found");
+        return;
+    }
+    std::ifstream ifs(full, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator&lt;char&gt;(ifs)), {});
+    std::string_view ct = full.extension() == ".css" ? "text/css" :
+                          full.extension() == ".js"  ? "application/javascript" : "application/octet-stream";
+    c.data(200, ct, std::move(bytes));
+});</code></pre>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./templates.html">Starter Templates</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

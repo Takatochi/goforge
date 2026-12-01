@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Observability: Logging, Metrics &amp; Healthz — goforge v0.5.1 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Production &amp; Performance</span> / <strong>10. Logging, Metrics &amp; Healthz</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/obs/logger.hpp</span>
+        <span class="badge">include/goforge/obs/metrics.hpp</span>
+        <span class="badge badge-green">namespace goforge::obs</span>
+        <span class="badge badge-amber">100% Lock-Free Metrics Hot Path</span>
+      </div>
+      <h1>10. Production Observability: Structured Logs, Metrics &amp; Health Probes</h1>
+      <p>
+        Zero-dependency production telemetry out of the box: RFC-8259 JSON structured logging with millisecond UTC timestamps,
+        a 100% lock-free <code>MetricsRegistry</code> with a 4096-sample atomic latency ring buffer (<code>p50</code>/<code>p95</code>/<code>p99</code>/<code>max</code>)
+        and Prometheus text exposition, plus Kubernetes-ready <code>/healthz</code>, <code>/readyz</code>, and <code>/metrics</code> endpoints.
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#logger">1. StructuredLogger (RFC-8259 JSON)</a></li>
+        <li><a href="#metrics">2. MetricsRegistry (Lock-Free Atomics &amp; Ring Buffer)</a></li>
+        <li><a href="#prometheus">3. JSON &amp; Prometheus Exposition Formats</a></li>
+        <li><a href="#health">4. HealthRegistry (/healthz, /readyz &amp; Custom Checks)</a></li>
+        <li><a href="#wiring">5. Production Wiring Example</a></li>
+      </ul>
+    </div>
+
+    <section id="logger">
+      <h2>1. <code>StructuredLogger</code> (RFC-8259 JSON)</h2>
+      <p><code>enum class LogLevel : std::uint8_t { Debug = 0, Info = 1, Warn = 2, Error = 3 };</code></p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Method</th>
+              <th>Behavior &amp; Internals</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>StructuredLogger(min_level = Info, std::ostream&amp; out = std::cout)</code></td>
+              <td>Stores <code>min_level_</code> as <code>std::atomic&lt;LogLevel&gt;</code> for lock-free pre-filtering.</td>
+            </tr>
+            <tr>
+              <td><code>set_level(LogLevel)</code> / <code>level() const</code></td>
+              <td>Dynamically adjusts log verbosity at runtime (<code>release</code>/<code>acquire</code>) without restarting the service.</td>
+            </tr>
+            <tr>
+              <td><code>log(lvl, msg, fields)</code><br/><code>debug / info / warn / error(msg, fields)</code></td>
+              <td>Formats complete JSON line into a local buffer (pre-reserved <code>128 + msg.size()</code> bytes) <strong>before</strong> acquiring <code>gorun::Mutex</code> to write and flush to <code>out</code>.</td>
+            </tr>
+            <tr>
+              <td><code>access_log_middleware()</code></td>
+              <td>Maps HTTP status <code>&ge; 500</code> &rarr; <code>Error</code>, <code>&ge; 400</code> &rarr; <code>Warn</code>, else <code>Info</code>; emits <code>msg="http_request"</code> with <code>method</code>, <code>path</code>, <code>status</code>, <code>latency_us</code>, and <code>remote</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Wire Format &amp; RFC 8259 Escaping</h3>
+      <p>Every string value is escaped strictly per RFC 8259 (<code>"</code>, <code>\</code>, <code>\b</code>, <code>\f</code>, <code>\n</code>, <code>\r</code>, <code>\t</code>, and control bytes <code>&lt; 0x20</code> as <code>\u00XX</code>). Timestamps use thread-safe UTC <code>gmtime_s</code> (Windows) / <code>gmtime_r</code> (POSIX) with millisecond precision:</p>
+      <pre><code>{"ts":"2026-12-01T11:29:32.949Z","level":"INFO","msg":"http_request","method":"POST","path":"/api/v1/payments","status":"201","latency_us":"184","remote":"127.0.0.1:54112"}</code></pre>
+    </section>
+
+    <section id="metrics">
+      <h2>2. <code>MetricsRegistry</code> — 100% Lock-Free Request Path</h2>
+      <div class="grid-3">
+        <div class="metric-tile">
+          <div class="m-lbl">Hot-Path Overhead</div>
+          <div class="m-val">&lt; 45 ns</div>
+          <div class="m-sub">4 relaxed atomic ops + 1 steady_clock delta, zero locks</div>
+        </div>
+        <div class="metric-tile">
+          <div class="m-lbl">Latency Ring Buffer</div>
+          <div class="m-val">4,096 samples</div>
+          <div class="m-sub">Power-of-2 bitmask <code>fetch_add(1) &amp; 4095</code></div>
+        </div>
+        <div class="metric-tile">
+          <div class="m-lbl">Percentile Accuracy</div>
+          <div class="m-val">p50 / p95 / p99 / max</div>
+          <div class="m-sub">Nearest-rank exact sort on snapshot (cold path)</div>
+        </div>
+      </div>
+
+      <h3><code>MetricsSnapshot</code> Fields</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Field</th><th>Type</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>uptime_sec</code>, <code>avg_rps</code></td><td><code>double</code></td><td>Process uptime in seconds and average RPS (guarded against division by zero with <code>uptime_sec &gt; 1e-6</code>).</td></tr>
+            <tr><td><code>total_requests</code></td><td><code>std::uint64_t</code></td><td>Total completed requests recorded.</td></tr>
+            <tr><td><code>in_flight</code></td><td><code>std::int64_t</code></td><td>Currently active requests (incremented on entry, guaranteed decremented via <code>GORUN_DEFER</code> even on exceptions).</td></tr>
+            <tr><td><code>status_2xx</code> / <code>3xx</code> / <code>4xx</code> / <code>5xx</code></td><td><code>std::uint64_t</code></td><td>Per-class HTTP status counters (uncaught exceptions in <code>middleware()</code> record as <code>500</code>).</td></tr>
+            <tr><td><code>latency_p50_us</code>, <code>p95_us</code>, <code>p99_us</code>, <code>max_us</code></td><td><code>std::uint64_t</code></td><td>Microsecond latency quantiles computed via <code>idx = clamp(ceil(q * N) - 1, 0, N - 1)</code> over the most recent <code>min(writes, 4096)</code> samples.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="prometheus">
+      <h2>3. JSON &amp; Prometheus Exposition Formats</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h4><code>GET /metrics</code> (Default JSON)</h4>
+          <pre><code>{
+  "uptime_sec": 42.15,
+  "total_requests": 16000,
+  "in_flight": 2,
+  "avg_rps": 379.60,
+  "status": {
+    "2xx": 15980, "3xx": 0, "4xx": 18, "5xx": 2
+  },
+  "latency_us": {
+    "p50": 69, "p95": 412, "p99": 1033, "max": 2840
+  }
+}</code></pre>
+        </div>
+        <div class="card">
+          <h4><code>GET /metrics?format=prometheus</code></h4>
+          <pre><code># TYPE goforge_http_requests_total counter
+goforge_http_requests_total 16000
+# TYPE goforge_http_in_flight gauge
+goforge_http_in_flight 2
+# TYPE goforge_http_responses_by_class_total counter
+goforge_http_responses_by_class_total{class="2xx"} 15980
+goforge_http_responses_by_class_total{class="3xx"} 0
+goforge_http_responses_by_class_total{class="4xx"} 18
+goforge_http_responses_by_class_total{class="5xx"} 2
+# TYPE goforge_http_latency_microseconds summary
+goforge_http_latency_microseconds{quantile="0.50"} 69
+goforge_http_latency_microseconds{quantile="0.95"} 412
+goforge_http_latency_microseconds{quantile="0.99"} 1033</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="health">
+      <h2>4. <code>HealthRegistry</code> &amp; Kubernetes Probes</h2>
+      <p><code>health.mount(router, metrics)</code> registers three standard operational routes:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Endpoint</th><th>Status</th><th>Response</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>GET /healthz</code></td>
+              <td><code>200 OK</code></td>
+              <td><code>{"status":"alive"}</code> &mdash; fast liveness probe (zero dependency checks).</td>
+            </tr>
+            <tr>
+              <td><code>GET /readyz</code></td>
+              <td><code>200 OK</code> or <code>503 Service Unavailable</code></td>
+              <td>Snapshots registered checks under <code>gorun::Mutex</code> and executes them off-lock. Exceptions in any check are caught and marked <code>healthy: false</code> with <code>ex.what()</code>. Returns <code>503</code> if any check fails.</td>
+            </tr>
+            <tr>
+              <td><code>GET /metrics</code></td>
+              <td><code>200 OK</code></td>
+              <td>JSON by default; Prometheus text exposition when <code>?format=prometheus</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="wiring">
+      <h2>5. Production Wiring Example</h2>
+      <pre><code class="lang-cpp">goforge::obs::StructuredLogger logger(goforge::obs::LogLevel::Info);
+goforge::obs::MetricsRegistry metrics;
+goforge::obs::HealthRegistry health;
+
+health.add_check("sqlite", [&amp;db]() -&gt; goforge::obs::HealthCheckResult {
+    return db.ping()
+        ? goforge::obs::HealthCheckResult{true, "WAL pool ready"}
+        : goforge::obs::HealthCheckResult{false, "database unreachable"};
+});
+
+router.use(metrics.middleware());                  // 1. Outermost: measures total wall latency incl. recovery
+router.use(goforge::web::middleware::recovery());  // 2. Converts panics to 500 JSON
+router.use(logger.access_log_middleware());        // 3. Logs every request with method/path/status/latency_us
+health.mount(router, metrics);                     // 4. Mounts /healthz, /readyz, /metrics</code></pre>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

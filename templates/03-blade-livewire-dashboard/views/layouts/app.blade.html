@@ -1,0 +1,10 @@
+{{-- Shared Layout Template --}}
+<div style="max-width:720px;margin:40px auto;font-family:Inter,system-ui,sans-serif;color:#f3f4f6;">
+  <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;">
+    <h1 style="margin:0;font-size:24px;">@yield('heading', 'goforge App')</h1>
+    <span style="background:#161f33;border:1px solid #2d3b52;padding:4px 10px;border-radius:999px;font-size:12px;color:#34d399;">
+      Blade + Livewire v0.5.1
+    </span>
+  </header>
+  @yield('content')
+</div>

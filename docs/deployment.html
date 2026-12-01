@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Production Deployment &amp; Containers — goforge v0.5.1 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Security, Testing &amp; Ops</span> / <strong>13. Deployment &amp; Containers</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">Multi-Stage Docker</span>
+        <span class="badge badge-green">Kubernetes Probes</span>
+        <span class="badge badge-purple">Nginx Keep-Alive Proxy</span>
+        <span class="badge badge-amber">systemd Unit</span>
+      </div>
+      <h1>13. Production Deployment, Docker, Kubernetes &amp; Reverse Proxies</h1>
+      <p>
+        Ship single-binary C++20 <code>goforge</code> services with tiny container images, zero-downtime rolling updates,
+        native <code>/healthz</code> &amp; <code>/readyz</code> probes, Prometheus scraping, and persistent HTTP/1.1 upstream pools.
+      </p>
+    </div>
+
+    <section id="docker">
+      <h2>1. Multi-Stage Production <code>Dockerfile</code> (Non-Root Runtime)</h2>
+      <p>Compile in a full GCC/CMake builder stage and copy only the stripped binary + <code>views/</code> Blade templates into a minimal non-root runtime image:</p>
+      <pre><code># syntax=docker/dockerfile:1
+FROM gcc:14-bookworm AS builder
+RUN apt-get update &amp;&amp; apt-get install -y --no-install-recommends cmake ninja-build git libsqlite3-dev \
+    &amp;&amp; rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    &amp;&amp; cmake --build build --parallel \
+    &amp;&amp; strip build/my_service
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update &amp;&amp; apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates \
+    &amp;&amp; rm -rf /var/lib/apt/lists/* \
+    &amp;&amp; useradd -u 1000 -m -s /usr/sbin/nologin appuser
+WORKDIR /app
+COPY --from=builder /src/build/my_service /app/my_service
+COPY --from=builder /src/views /app/views
+RUN mkdir -p /data &amp;&amp; chown -R 1000:1000 /app /data
+
+USER 1000:1000
+ENV APP_ENV=production APP_HOST=0.0.0.0 APP_PORT=8080 SQLITE_PATH=/data/app.db
+EXPOSE 8080
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/app/my_service"]</code></pre>
+    </section>
+
+    <section id="kubernetes">
+      <h2>2. Kubernetes Deployment, Probes &amp; Prometheus Scraping</h2>
+      <p><code>goforge</code>'s built-in <code>HealthRegistry</code> and <code>run_until_signal()</code> align directly with Kubernetes lifecycle semantics:</p>
+      <pre><code>apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-goforge-service
+spec:
+  replicas: 3
+  template:
+    metadata:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics?format=prometheus"
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: app
+          image: ghcr.io/your-org/my-goforge-service:v0.5.1
+          ports:
+            - containerPort: 8080
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8080 }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests: { cpu: "250m", memory: "64Mi" }
+            limits:   { cpu: "2000m", memory: "512Mi" }</code></pre>
+      <div class="callout info">
+        <div class="callout-title">Zero-Downtime Pod Termination</div>
+        When Kubernetes sends <code>SIGTERM</code>, <code>App::run_until_signal()</code> wakes within &le;25 ms, <code>HttpServer::stop()</code> closes the listener and drains all in-flight responses in milliseconds, and <code>Lifecycle::stop()</code> flushes DB/bus hooks well inside <code>terminationGracePeriodSeconds: 30</code>.
+      </div>
+    </section>
+
+    <section id="nginx">
+      <h2>3. Nginx Reverse Proxy (TLS + HTTP/1.1 Keep-Alive Upstream)</h2>
+      <p>Always enable <code>proxy_http_version 1.1</code> and clear <code>Connection ""</code> so Nginx reuses persistent Keep-Alive connections to <code>goforge</code> (unlocking 140k+ req/s throughput):</p>
+      <pre><code>upstream goforge_backend {
+    server 127.0.0.1:8080;
+    keepalive 64;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name app.example.com;
+
+    location / {
+        proxy_pass http://goforge_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 15s;
+    }
+
+    # Block external access to Prometheus metrics
+    location = /metrics { deny all; }
+}</code></pre>
+    </section>
+
+    <section id="systemd">
+      <h2>4. Linux <code>systemd</code> Service Unit</h2>
+      <pre><code>[Unit]
+Description=goforge C++20 Web Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=appuser
+WorkingDirectory=/opt/my-service
+Environment=APP_ENV=production
+Environment=APP_HOST=127.0.0.1
+Environment=APP_PORT=8080
+ExecStart=/opt/my-service/my_service
+Restart=always
+RestartSec=2s
+KillSignal=SIGTERM
+TimeoutStopSec=20s
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target</code></pre>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./benchmarks.html">Benchmarks</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>App, Lifecycle &amp; BlockingPool — goforge v0.5.1 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Core &amp; Runtime</span> / <strong>02. App, Lifecycle &amp; BlockingPool</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/app.hpp</span>
+        <span class="badge">include/goforge/lifecycle.hpp</span>
+        <span class="badge">include/goforge/blocking_pool.hpp</span>
+        <span class="badge badge-green">FIFO Start + Rollback / LIFO Stop</span>
+      </div>
+      <h1>02. Application Runtime, Lifecycle Hooks &amp; BlockingPool</h1>
+      <p>
+        Deterministic service orchestration: <code>AppBuilder</code> wires your DI graph with automatic <code>Lifecycle</code> and <code>BlockingPool</code> injection,
+        runs startup hooks in strict FIFO order with reverse rollback on failure, tracks background green routines via <code>gorun::WaitGroup</code>,
+        offloads synchronous C drivers off M:N workers, and drains cleanly on <code>SIGINT</code>/<code>SIGTERM</code>.
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#app-config">1. AppConfig Defaults &amp; Timing</a></li>
+        <li><a href="#app-builder">2. AppBuilder &amp; App API</a></li>
+        <li><a href="#lifecycle">3. Lifecycle Hooks (FIFO, Rollback &amp; LIFO)</a></li>
+        <li><a href="#shutdown">4. Exact 5-Phase Shutdown &amp; Signal Polling</a></li>
+        <li><a href="#blocking-pool">5. BlockingPool Internals &amp; Offload Cost</a></li>
+      </ul>
+    </div>
+
+    <section id="app-config">
+      <h2>1. <code>AppConfig</code> Defaults &amp; Timeouts</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Field</th>
+              <th>Type</th>
+              <th>Default</th>
+              <th>Purpose</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>start_timeout</code></td>
+              <td><code>std::chrono::milliseconds</code></td>
+              <td><code>15000 ms</code> (15s)</td>
+              <td>Deadline passed via <code>gorun::with_timeout(app_ctx_, start_timeout)</code> to <code>Lifecycle::start()</code>.</td>
+            </tr>
+            <tr>
+              <td><code>stop_timeout</code></td>
+              <td><code>std::chrono::milliseconds</code></td>
+              <td><code>15000 ms</code> (15s)</td>
+              <td>Fresh deadline passed via <code>gorun::with_timeout(gorun::background(), stop_timeout)</code> to <code>Lifecycle::stop()</code>.</td>
+            </tr>
+            <tr>
+              <td><code>blocking_pool_threads</code></td>
+              <td><code>std::size_t</code></td>
+              <td><code>4</code></td>
+              <td>Number of dedicated <code>std::jthread</code> OS workers in the auto-registered <code>BlockingPool</code> (values &lt; 1 clamp to <code>1</code>).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="app-builder">
+      <h2>2. <code>AppBuilder</code> &amp; <code>App</code> API</h2>
+      <p>
+        Calling <code>AppBuilder::build()</code> automatically registers <code>std::shared_ptr&lt;Lifecycle&gt;</code> and
+        <code>std::shared_ptr&lt;BlockingPool&gt;</code> as Singleton instances inside the DI container before validating the dependency graph.
+        Therefore, any service constructor or <code>invoke(...)</code> callback can simply accept <code>Lifecycle&amp;</code> or <code>BlockingPool&amp;</code>.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Class &amp; Method</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>AppBuilder::with_config(AppConfig)</code></td>
+              <td>Overrides startup/shutdown timeouts and blocking pool thread count.</td>
+            </tr>
+            <tr>
+              <td><code>AppBuilder::provide_instance(T&amp;&amp;)</code><br/><code>provide_singleton&lt;Impl, Deps...&gt;()</code><br/><code>provide_singleton_as&lt;Iface, Impl, Deps...&gt;()</code><br/><code>provide_scoped[/_as]&lt;...&gt;()</code><br/><code>provide_transient[/_as]&lt;...&gt;()</code><br/><code>provide(factory, lifetime)</code><br/><code>provide_as&lt;Svc&gt;(factory, lifetime)</code></td>
+              <td>Fluent wrappers forwarding directly to the internal <code>ServiceCollection</code>.</td>
+            </tr>
+            <tr>
+              <td><code>AppBuilder::invoke(Fn&amp;&amp; fn)</code></td>
+              <td>Queues a startup wiring callback executed inside <code>App::start()</code> with automatic DI resolution (e.g. mounting HTTP routes and appending Lifecycle hooks).</td>
+            </tr>
+            <tr>
+              <td><code>AppBuilder::build() -&gt; std::unique_ptr&lt;App&gt;</code></td>
+              <td>Validates the entire DI graph and returns a non-copyable <code>App</code>.</td>
+            </tr>
+            <tr>
+              <td><code>App::start()</code></td>
+              <td>Idempotent (CAS on <code>started_</code> with <code>acq_rel</code>). Runs all <code>invoke()</code> callbacks, then runs <code>Lifecycle::start()</code> under <code>start_timeout</code>. Resets <code>started_ = false</code> if any hook throws.</td>
+            </tr>
+            <tr>
+              <td><code>App::spawn_background(Fn&amp;&amp; fn)</code></td>
+              <td>Launches <code>fn(gorun::Context)</code> in a tracked <code>gorun::go(...)</code> routine guarded by <code>gorun::WaitGroup bg_wg_</code> (uses <code>GORUN_DEFER { bg_wg_.done(); }</code>).</td>
+            </tr>
+            <tr>
+              <td><code>App::request_shutdown()</code></td>
+              <td>Thread-safe / routine-safe trigger that closes <code>shutdown_signal_ch_</code> to wake <code>run()</code> / <code>run_until_signal()</code>.</td>
+            </tr>
+            <tr>
+              <td><code>App::run()</code></td>
+              <td>Calls <code>start()</code>, parks on <code>shutdown_signal_ch_.recv()</code>, and calls <code>stop()</code> on wake.</td>
+            </tr>
+            <tr>
+              <td><code>App::run_until_signal()</code></td>
+              <td>Same as <code>run()</code>, plus installs lock-free <code>SIGINT</code> / <code>SIGTERM</code> handlers and restores previous handlers on exit via <code>GORUN_DEFER</code>.</td>
+            </tr>
+            <tr>
+              <td><code>App::stop() -&gt; std::vector&lt;std::string&gt;</code></td>
+              <td>Idempotent graceful teardown returning all collected <code>on_stop</code> error messages (never throws). Called automatically by <code>~App()</code> if started and not stopped.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="lifecycle">
+      <h2>3. <code>Lifecycle</code> Hooks: FIFO Startup, Automatic Rollback &amp; LIFO Shutdown</h2>
+      <p>
+        <code>struct LifecycleHook</code> contains <code>std::string name</code>, <code>std::function&lt;void(gorun::Context)&gt; on_start</code>,
+        and <code>std::function&lt;void(gorun::Context)&gt; on_stop</code>. Hooks are stored behind a <code>gorun::Mutex</code> and snapshotted before execution so callbacks never hold the internal lock.
+      </p>
+
+      <div class="grid-2">
+        <div class="card card-green">
+          <h4>Startup Order (FIFO: 0 &rarr; N-1)</h4>
+          <p>Before executing hook <code>i</code>, <code>Lifecycle::start(ctx)</code> checks <code>ctx.is_canceled()</code>. If the <code>15000 ms</code> start deadline already expired, it throws <code>std::runtime_error("Lifecycle start aborted before hook '&lt;name&gt;': ...")</code>.</p>
+        </div>
+        <div class="card card-red">
+          <h4>Partial Failure Rollback (k-1 &rarr; 0)</h4>
+          <p>If hook <code>k</code> throws an exception, <code>Lifecycle::start()</code> immediately runs <code>on_stop</code> on already-started hooks <code>[k-1 .. 0]</code> with a fresh background context (swallowing rollback errors), resets <code>started_count_ = 0</code>, and rethrows the original exception.</p>
+        </div>
+      </div>
+
+      <pre><code class="lang-cpp">auto app = goforge::AppBuilder{}
+    .with_config({ .start_timeout = std::chrono::seconds(10), .stop_timeout = std::chrono::seconds(5), .blocking_pool_threads = 8 })
+    .provide_singleton&lt;DbPool, goforge::Lifecycle&amp;&gt;()
+    .provide_singleton&lt;MessageBus, DbPool&amp;, goforge::Lifecycle&amp;&gt;()
+    .invoke([](goforge::Lifecycle&amp; lc, DbPool&amp; db) {
+        lc.append({
+            .name = "warm-cache",
+            .on_start = [&amp;db](gorun::Context ctx) { db.warmup(ctx); },
+            .on_stop  = [&amp;db](gorun::Context)     { db.flush_metrics(); }
+        });
+    })
+    .build();
+
+app-&gt;run_until_signal();</code></pre>
+    </section>
+
+    <section id="shutdown">
+      <h2>4. Exact 5-Phase Shutdown Sequence &amp; Signal Timing</h2>
+      <p>When <code>App::stop()</code> executes (triggered by <code>SIGINT</code>, <code>SIGTERM</code>, <code>request_shutdown()</code>, or <code>~App()</code>), it executes five strictly ordered phases:</p>
+      <ol>
+        <li><strong>Phase 1 &mdash; Cancel Root Context (0 ms):</strong> Cancels <code>app_ctx_</code>, immediately signaling all <code>spawn_background</code> routines via <code>ctx.on_done(...)</code>.</li>
+        <li><strong>Phase 2 &mdash; Wake Waiters (0 ms):</strong> Closes <code>shutdown_signal_ch_</code> (capacity-1 <code>gorun::Channel&lt;int&gt;</code>).</li>
+        <li><strong>Phase 3 &mdash; Drain Background Routines:</strong> Calls <code>bg_wg_.wait()</code> so every tracked green routine finishes cleanly before services tear down.</li>
+        <li><strong>Phase 4 &mdash; LIFO Lifecycle Hooks (up to <code>stop_timeout</code>, default 15s):</strong> Runs <code>on_stop</code> in reverse order <code>[started_count_-1 .. 0]</code>. Exceptions are caught and returned as strings (<code>"Hook '&lt;name&gt;' on_stop failed: ..."</code>) so later hooks always run.</li>
+        <li><strong>Phase 5 &mdash; Drain BlockingPool:</strong> Calls <code>blocking_pool_-&gt;shutdown()</code>, draining queued blocking tasks and joining all <code>std::jthread</code> workers.</li>
+      </ol>
+
+      <div class="callout info">
+        <div class="callout-title">Lock-Free Signal Handling (25 ms Poll Interval)</div>
+        <code>run_until_signal()</code> registers C signal handlers for <code>SIGINT</code> and <code>SIGTERM</code> that only write a static <code>std::atomic&lt;bool&gt;</code> (verified at compile time with <code>static_assert(std::atomic&lt;bool&gt;::is_always_lock_free)</code> &mdash; 100% async-signal-safe). A tracked background green routine polls the atomic every <strong>25 ms</strong> via <code>gorun::select(gorun::on_timeout(25ms), ctx.on_done(...))</code>, guaranteeing immediate exit on teardown and &le;25 ms shutdown reaction time on Ctrl+C.
+      </div>
+    </section>
+
+    <section id="blocking-pool">
+      <h2>5. <code>BlockingPool</code>: Protecting M:N Green Workers from Synchronous I/O</h2>
+      <p>
+        Synchronous C libraries (<code>sqlite3</code>, <code>libpq</code>, <code>libmysqlclient</code>, blocking filesystem calls, heavy crypto/bcrypt) block the calling OS thread.
+        Running them directly inside a <code>gorun</code> green routine would stall one of your M:N OS workers. <code>BlockingPool::run(fn)</code> bridges the two worlds seamlessly:
+      </p>
+
+      <div class="grid-3">
+        <div class="metric-tile">
+          <div class="m-lbl">Default OS Workers</div>
+          <div class="m-val">4 std::jthread</div>
+          <div class="m-sub">Configurable via <code>AppConfig::blocking_pool_threads</code></div>
+        </div>
+        <div class="metric-tile">
+          <div class="m-lbl">Offload Round-Trip</div>
+          <div class="m-val">~12 &ndash; 30 &mu;s</div>
+          <div class="m-sub"><code>cv.notify_one()</code> + 1-slot <code>gorun::Channel</code> wakeup</div>
+        </div>
+        <div class="metric-tile">
+          <div class="m-lbl">Exception Propagation</div>
+          <div class="m-val">100% Exact</div>
+          <div class="m-sub">Captured via <code>std::current_exception()</code> &amp; rethrown on caller</div>
+        </div>
+      </div>
+
+      <pre><code class="lang-cpp">// Inside any HTTP handler or green routine:
+std::vector&lt;ReportRow&gt; rows = blocking_pool.run([&amp;]() {
+    // Runs on dedicated BlockingPool OS thread — gorun workers remain 100% free!
+    return legacy_c_driver_fetch_report(tenant_id);
+}); // Green routine parks on done_ch-&gt;recv() and resumes automatically with rows (or rethrows exception)!</code></pre>
+
+      <div class="callout warn">
+        <div class="callout-title">Sizing &amp; Shutdown Guarantees</div>
+        <ul>
+          <li><strong>Rule of thumb:</strong> Size <code>blocking_pool_threads</code> to match your DB connection pool size (e.g. 4&ndash;16 for SQLite/Postgres; for single-file SQLite WAL writes, 4&ndash;8 threads give great read concurrency without lock thrashing).</li>
+          <li><strong>Graceful drain:</strong> <code>shutdown()</code> sets <code>stopping_ = true</code> (new <code>run()</code> calls throw <code>std::runtime_error("BlockingPool is shutting down")</code>), wakes all OS workers, finishes every already-queued task, and joins all <code>std::jthread</code>s.</li>
+        </ul>
+      </div>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

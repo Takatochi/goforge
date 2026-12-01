@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Livewire Reactive UI (live.hpp) — goforge v0.5.1 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Server-Rendered &amp; Reactive UI</span> / <strong>09. Livewire Reactive UI</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/web/live.hpp</span>
+        <span class="badge badge-green">namespace goforge::live</span>
+        <span class="badge badge-purple">~3 KB DOM-Morphing Client</span>
+        <span class="badge badge-amber">Zero Node.js / Vite / Webpack</span>
+      </div>
+      <h1>09. Livewire / Blazor Server-Driven Reactive UI (<code>goforge::live</code>)</h1>
+      <p>
+        Build stateful interactive dashboards, modals, forms, and live-polling control panels entirely in C++20 + <code>.blade.html</code>.
+        Your server owns all state and business logic; the built-in ~3 KB browser client at <code>/__goforge/live.js</code> intercepts
+        <code>gf-*</code> events, sends JSON actions to <code>POST /__goforge/live/action</code>, and morphs the DOM in place without losing focus or cursor position.
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#component">1. Component &amp; BladeComponent Lifecycle</a></li>
+        <li><a href="#attributes">2. All gf-* &amp; data-gf-* HTML Attributes</a></li>
+        <li><a href="#protocol">3. Wire Protocol, Endpoints &amp; DOM Morphing</a></li>
+        <li><a href="#sessions">4. Session Storage, TTL, Eviction &amp; Locking</a></li>
+        <li><a href="#html-dsl">5. Optional Type-Safe C++ HtmlBuilder / TagBuilder</a></li>
+        <li><a href="#wiring">6. Complete Wiring Patterns (WebApp &amp; AppBuilder DI)</a></li>
+      </ul>
+    </div>
+
+    <section id="component">
+      <h2>1. <code>Component</code> &amp; <code>BladeComponent</code> Lifecycle</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Virtual Method / Helper</th><th>Default</th><th>When Called &amp; Purpose</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>mount(const MountContext&amp; ctx)</code></td><td>no-op</td><td>Called once on initial <code>GET</code> SSR with <code>ctx.path</code>, <code>ctx.params</code> (captured route params), <code>ctx.query</code>, and <code>ctx.go_ctx</code>.</td></tr>
+            <tr><td><code>on_event(const ActionEvent&amp; ev)</code></td><td>no-op</td><td>Called on every <code>POST /__goforge/live/action</code> (or silent <code>"$poll"</code> tick). Access args via <code>ev.arg_or("k")</code> and form fields via <code>ev.input_or("f")</code>.</td></tr>
+            <tr><td><code>render(HtmlBuilder&amp; h) const</code></td><td>pure virtual</td><td>Renders component inner HTML. Implemented automatically by <code>BladeComponent</code>!</td></tr>
+            <tr><td><code>BladeComponent::view_name() const</code></td><td><code>""</code></td><td>Blade template name loaded via injected <code>BladeEngine*</code> (e.g. <code>"dashboard"</code> &rarr; <code>views/dashboard.blade.html</code>).</td></tr>
+            <tr><td><code>BladeComponent::view_source() const</code></td><td><code>""</code></td><td>Fallback inline Blade string if no <code>BladeEngine</code> or <code>view_name()</code> is set.</td></tr>
+            <tr><td><code>BladeComponent::view_data() const</code></td><td><code>Json::object()</code></td><td>Returns <code>goforge::H{...}</code> view model passed to Blade.</td></tr>
+            <tr><td><code>page_title() const</code> / <code>page_styles() const</code></td><td><code>"goforge live"</code> / <code>""</code></td><td>Injected into the SSR HTML5 shell's <code>&lt;title&gt;</code> and <code>&lt;style&gt;</code> tags.</td></tr>
+            <tr><td><code>poll_interval_ms() const noexcept</code></td><td><code>0</code> (off)</td><td>Emits <code>gf-poll="&lt;ms&gt;"</code> on the session root to auto-refresh live dashboards (clamped client-side to &ge;<code>500 ms</code>).</td></tr>
+            <tr><td><code>notify(msg)</code> / <code>redirect(url)</code></td><td>protected helpers</td><td>Queues one-shot UI effects consumed after <code>on_event</code> and returned in the action JSON response.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="attributes">
+      <h2>2. All <code>gf-*</code> &amp; <code>data-gf-*</code> Reactive Attributes</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Attribute</th><th>Target Element</th><th>Client Runtime Behavior</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>gf-click="action"</code></td><td>Any clickable element</td><td>Calls <code>preventDefault()</code>, collects <code>gf-arg-*</code> on the element + inputs from closest <code>&lt;form&gt;</code> (or root), dispatches <code>action</code>.</td></tr>
+            <tr><td><code>gf-submit="action"</code></td><td><code>&lt;form&gt;</code></td><td>Calls <code>preventDefault()</code>, collects <code>gf-arg-*</code> from form + all inputs inside that form, dispatches <code>action</code>.</td></tr>
+            <tr><td><code>gf-change="action"</code></td><td><code>&lt;select&gt;</code> / <code>&lt;input&gt;</code></td><td>Fires on DOM <code>change</code> event with closest form/root inputs.</td></tr>
+            <tr><td><code>gf-model="field"</code></td><td><code>&lt;input&gt;</code> / <code>&lt;select&gt;</code> / <code>&lt;textarea&gt;</code></td><td>Serializes into <code>inputs[field]</code> (falls back to <code>[name]</code>). Checkboxes send <code>"true"</code>/<code>"false"</code>; checked radios send <code>.value</code>.</td></tr>
+            <tr><td><code>gf-arg-&lt;key&gt;="val"</code></td><td>Action element</td><td>Strips 7-char <code>gf-arg-</code> prefix and adds <code>args[key] = val</code>.</td></tr>
+            <tr><td><code>gf-poll="2500"</code></td><td>Session root</td><td>Fires silent <code>"$poll"</code> action every <code>Math.max(500, ms)</code> ms. Automatically pauses when <code>document.hidden</code> and skips if another action is in flight.</td></tr>
+            <tr><td><code>data-gf-session="gfl_..."</code></td><td>SSR root <code>&lt;div&gt;</code></td><td>Identifies the stateful server session (also returned in header <code>X-GF-Live-Session</code>).</td></tr>
+            <tr><td><code>data-gf-loading="true"</code></td><td>Session root</td><td>Applied automatically during non-silent actions (style loading states in CSS with <code>[data-gf-loading]</code>) and removed in <code>finally</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="protocol">
+      <h2>3. HTTP Endpoints, JSON Action Protocol &amp; DOM Morphing</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Endpoint</th><th>Status</th><th>Payload &amp; Notes</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>GET /__goforge/live.js</code></td>
+              <td><code>200</code></td>
+              <td><code>application/javascript; charset=utf-8</code> &mdash; serves embedded ~3 KB <code>kLiveClientJs</code> runtime.</td>
+            </tr>
+            <tr>
+              <td><code>GET &lt;component_path&gt;</code></td>
+              <td><code>200</code> / <code>500</code></td>
+              <td>Full HTML5 SSR document with <code>X-GF-Live-Session: gfl_...</code> header and <code>&lt;script defer src="/__goforge/live.js"&gt;</code>.</td>
+            </tr>
+            <tr>
+              <td><code>POST /__goforge/live/action</code></td>
+              <td><code>200</code> / <code>400</code> / <code>404</code></td>
+              <td>
+                <strong>Request:</strong> <code>{"session_id":"gfl_...","action":"toggle","args":{...},"inputs":{...}}</code><br/>
+                <strong>Response (200):</strong> <code>{"html":"&lt;div&gt;...&lt;/div&gt;","toast":"Saved!","redirect":"/done"}</code> (<code>toast</code>/<code>redirect</code> omitted if empty).<br/>
+                <strong>Errors:</strong> <code>400 invalid_live_action</code> (missing session/action), <code>404 session_expired</code> (unknown/evicted session).
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout perf">
+        <div class="callout-title">Focus-Preserving In-Place DOM Morphing + Toast UI</div>
+        <code>/__goforge/live.js</code> parses the returned HTML fragment inside an offscreen <code>&lt;template&gt;</code> and recursively diffs attributes and child nodes in place.
+        Whenever <code>document.activeElement === target</code> on an <code>INPUT</code>, <code>TEXTAREA</code>, or <code>SELECT</code>, the morpher preserves the user's live typed <code>.value</code>, <code>.checked</code>, selection range, and focus &mdash; even while <code>gf-poll</code> refreshes KPIs and tables every 2.5 seconds!
+        Toasts render into <code>#__gf_live_toast</code> for <strong>3200 ms</strong> (+220 ms fade-out).
+      </div>
+    </section>
+
+    <section id="sessions">
+      <h2>4. Session Lifecycle, Defaults &amp; Two-Tier Locking</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th><code>LiveConfig</code> Field</th><th>Default</th><th>Behavior</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>session_ttl</code></td><td><code>1800 s</code> (30 min)</td><td>Idle sessions older than <code>session_ttl</code> are lazily purged on new session creation.</td></tr>
+            <tr><td><code>max_sessions</code></td><td><code>4096</code></td><td>Hard memory cap: when full, LRU-evicts the oldest <code>last_used</code> session.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li><strong>Session IDs:</strong> <code>"gfl_" + hex(thread_local mt19937_64) + "_" + hex(atomic seq++)</code> &mdash; collision-resistant and unguessable.</li>
+        <li><strong>Two-Tier Cooperative Locking (<code>gorun::Mutex</code>):</strong> Global <code>store_mtx_</code> is held only for O(1) map lookup/insert/timestamp update, then released <em>before</em> acquiring per-session <code>entry-&gt;mtx</code> around <code>on_event()</code> + <code>consume_effects()</code> + <code>render()</code>. Different users execute 100% in parallel while rapid double-clicks from the same browser tab serialize safely per session.</li>
+      </ul>
+    </section>
+
+    <section id="html-dsl">
+      <h2>5. Optional Type-Safe C++ <code>HtmlBuilder</code> &amp; <code>TagBuilder</code></h2>
+      <p>If you prefer pure C++ rendering without external files (inheriting directly from <code>Component</code> instead of <code>BladeComponent</code>), <code>HtmlBuilder</code> (pre-reserved <code>4096</code> bytes) + non-copyable RAII <code>TagBuilder</code> auto-escape every attribute and text node and auto-close tags on scope exit:</p>
+      <pre><code class="lang-cpp">void render(goforge::live::HtmlBuilder&amp; h) const override {
+    h.div("card", [&amp;](auto&amp; c) {
+        c.el("h2").text("Count: " + std::to_string(count_));
+        c.el("button").cls("btn").on_click("inc", {{"step", "1"}}).text("+1");
+        c.input_field("title", draft_, "text", "Enter item...");
+        c.select_field("currency", currency_, {"USD", "EUR", "UAH"}, "change_currency");
+    });
+}</code></pre>
+    </section>
+
+    <section id="wiring">
+      <h2>6. Wiring Patterns: <code>WebApp</code> vs. Full <code>AppBuilder</code> DI</h2>
+      <pre><code class="lang-cpp">// Pattern A: WebApp 2-line setup
+auto app = goforge::WebApp::create({.port = 8080}).use_defaults();
+app.blade().set_views_dir("views", /*hot_reload=*/true);
+app.live&lt;DashboardComponent, goforge::blade::BladeEngine, IDashboardService&gt;("/");
+app.live&lt;CheckoutComponent,  goforge::blade::BladeEngine, ICheckoutService&gt;("/pay/:token", {"token"});
+app.run();
+
+// Pattern B: Full Clean-Architecture AppBuilder DI
+builder.provide([](const AppSection&amp; cfg) {
+    return std::make_shared&lt;goforge::blade::BladeEngine&gt;("views", cfg.environment == "development");
+})
+.provide_singleton&lt;goforge::live::LiveEngine&gt;()
+.provide_transient&lt;DashboardComponent, goforge::blade::BladeEngine&amp;, IDashboardService&amp;&gt;();
+
+live_engine.mount_runtime(router);
+live_engine.route_di&lt;DashboardComponent&gt;(router, "/");</code></pre>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

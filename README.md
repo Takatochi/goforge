@@ -23,6 +23,56 @@ Explore the full documentation, visual benchmarks, and run real `goforge` C++20 
 
 **https://takatochi.github.io/goforge/**
 
+### Full Laravel/Go-Scale Documentation Portal (18 Dedicated Pages + 4 Starter Kits)
+
+Every page includes **Ctrl+K global full-text search**, right-side scrollspy navigation, and copy-paste C++20 code:
+
+| Section | Page | Covers |
+| :--- | :--- | :--- |
+| **Prologue** | [Getting Started & Install](https://takatochi.github.io/goforge/getting-started.html) | Compiler matrix, 6 install methods, 5-minute API + Blade app, project layouts |
+| **Prologue** | [Architecture & Request Lifecycle](https://takatochi.github.io/goforge/architecture.html) | 10-stage TCP-to-RAII lifecycle, Clean Architecture 5/5 SOLID blueprint, modular Fx DI |
+| **01. Core** | [Dependency Injection (`di.hpp`)](https://takatochi.github.io/goforge/di.html) | Lifetimes, 3-color DFS cycles, captive scope guard, transient pinning, `15-35 ns` lock-free fast path |
+| **02. Core** | [App, Lifecycle & `BlockingPool`](https://takatochi.github.io/goforge/lifecycle.html) | FIFO startup + rollback, 5-phase teardown, 25 ms lock-free signal poll, OS thread offload |
+| **03. HTTP** | [HTTP/1.1 Server & Parser](https://takatochi.github.io/goforge/http.html) | Native `gorun::net` IOCP/epoll/kqueue, RFC 9112 anti-smuggling, limits, `<1 ms` wake/drain |
+| **04. Web** | [Trie Router, Context & Middleware](https://takatochi.github.io/goforge/router.html) | Zero-alloc Segment Trie, auto `405`+`Allow`, `HttpContext`, `recovery`/`timeout`/`rate_limit`/`bearer_auth` |
+| **05. Web** | [WebApp, Extractors & JSON DTOs](https://takatochi.github.io/goforge/webapp-json.html) | `ControllerGroup`, `Body`/`Path`/`Query`/`Header`, smart return types, `400`/`422` DTO validation |
+| **06. Query** | [Fluent LINQ Query AST](https://takatochi.github.io/goforge/query.html) | `GOFORGE_MODEL_TABLE` (24 cols), Expression Trees, `it`, `GF_FN`, grouping/joins, overflow-safe pagination |
+| **07. ORM** | [EF-Style ORM & SQLite 3](https://takatochi.github.io/goforge/orm.html) | SQLite/Postgres/MySQL SQL compiler, `DbContext`/`DbSet<T>`, UoW transactions, migrations, WAL pragmas |
+| **08. UI** | [Laravel Blade Engine](https://takatochi.github.io/goforge/blade.html) | All 22 directives, `@extends`/`@section`/`@yield`/`@include`, expressions, XSS escape, AST cache & hot-reload |
+| **09. UI** | [Livewire Reactive UI](https://takatochi.github.io/goforge/livewire.html) | `Component`/`BladeComponent`, `gf-*` attributes, ~3 KB DOM morpher, sessions, `HtmlBuilder` |
+| **10. Sec** | [Security, Auth & Hardening](https://takatochi.github.io/goforge/security.html) | RFC 9112 smuggling defense, purpose-isolated JWTs, constant-time HMAC, `Redacted<T>`, XSS/SQLi immunity |
+| **11. Test** | [Testing & Mocking Guide](https://takatochi.github.io/goforge/testing.html) | Zero-socket `dispatch()`, DI overrides, `RecordingDbDriver`, `:memory:` SQLite, Livewire E2E tests |
+| **12. Ops** | [Logging, Metrics & Healthz](https://takatochi.github.io/goforge/observability.html) | RFC-8259 JSON logger, `<45 ns` lock-free 4096-sample ring buffer, Prometheus `/metrics`, `/healthz`, `/readyz` |
+| **13. Ops** | [Deployment, Docker & K8s](https://takatochi.github.io/goforge/deployment.html) | Multi-stage non-root Dockerfile, Kubernetes probes, Nginx Keep-Alive proxy, `systemd` unit |
+| **14. Perf** | [Internals & Microsecond Benchmarks](https://takatochi.github.io/goforge/benchmarks.html) | Microsecond anatomy of a 69 us request, 4-way benchmarks, tuning guide, 21-header include map |
+| **15. Recipes** | [Production Cookbook (8 Recipes)](https://takatochi.github.io/goforge/cookbook.html) | CORS/Request-Id, Idempotency Keys, Multi-Tenant DI, Outbox Workers, Circuit Breakers, Custom SQL Drivers |
+| **16. Kits** | [Official Starter Templates (`templates/`)](https://takatochi.github.io/goforge/templates.html) | 4 ready-to-build kits: Minimal API, SQLite CRUD, Blade+Livewire Dashboard, Clean Architecture + Docker |
+
+### Full Laravel/Go-Scale Documentation Portal (18 Dedicated Pages + 4 Starter Kits)
+
+Every page includes **Ctrl+K global full-text search**, right-side scrollspy navigation, and copy-paste C++20 code:
+
+| Section | Page | Covers |
+| :--- | :--- | :--- |
+| **Prologue** | [Getting Started & Install](https://takatochi.github.io/goforge/getting-started.html) | Compiler matrix, 6 install methods, 5-minute API + Blade app, project layouts |
+| **Prologue** | [Architecture & Request Lifecycle](https://takatochi.github.io/goforge/architecture.html) | 10-stage TCP-to-RAII lifecycle, Clean Architecture 5/5 SOLID blueprint, modular Fx DI |
+| **01. Core** | [Dependency Injection (`di.hpp`)](https://takatochi.github.io/goforge/di.html) | Lifetimes, 3-color DFS cycles, captive scope guard, transient pinning, `15-35 ns` lock-free fast path |
+| **02. Core** | [App, Lifecycle & `BlockingPool`](https://takatochi.github.io/goforge/lifecycle.html) | FIFO startup + rollback, 5-phase teardown, 25 ms lock-free signal poll, OS thread offload |
+| **03. HTTP** | [HTTP/1.1 Server & Parser](https://takatochi.github.io/goforge/http.html) | Native `gorun::net` IOCP/epoll/kqueue, RFC 9112 anti-smuggling, limits, `<1 ms` wake/drain |
+| **04. Web** | [Trie Router, Context & Middleware](https://takatochi.github.io/goforge/router.html) | Zero-alloc Segment Trie, auto `405`+`Allow`, `HttpContext`, `recovery`/`timeout`/`rate_limit`/`bearer_auth` |
+| **05. Web** | [WebApp, Extractors & JSON DTOs](https://takatochi.github.io/goforge/webapp-json.html) | `ControllerGroup`, `Body`/`Path`/`Query`/`Header`, smart return types, `400`/`422` DTO validation |
+| **06. Query** | [Fluent LINQ Query AST](https://takatochi.github.io/goforge/query.html) | `GOFORGE_MODEL_TABLE` (24 cols), Expression Trees, `it`, `GF_FN`, grouping/joins, overflow-safe pagination |
+| **07. ORM** | [EF-Style ORM & SQLite 3](https://takatochi.github.io/goforge/orm.html) | SQLite/Postgres/MySQL SQL compiler, `DbContext`/`DbSet<T>`, UoW transactions, migrations, WAL pragmas |
+| **08. UI** | [Laravel Blade Engine](https://takatochi.github.io/goforge/blade.html) | All 22 directives, `@extends`/`@section`/`@yield`/`@include`, expressions, XSS escape, AST cache & hot-reload |
+| **09. UI** | [Livewire Reactive UI](https://takatochi.github.io/goforge/livewire.html) | `Component`/`BladeComponent`, `gf-*` attributes, ~3 KB DOM morpher, sessions, `HtmlBuilder` |
+| **10. Sec** | [Security, Auth & Hardening](https://takatochi.github.io/goforge/security.html) | RFC 9112 smuggling defense, purpose-isolated JWTs, constant-time HMAC, `Redacted<T>`, XSS/SQLi immunity |
+| **11. Test** | [Testing & Mocking Guide](https://takatochi.github.io/goforge/testing.html) | Zero-socket `dispatch()`, DI overrides, `RecordingDbDriver`, `:memory:` SQLite, Livewire E2E tests |
+| **12. Ops** | [Logging, Metrics & Healthz](https://takatochi.github.io/goforge/observability.html) | RFC-8259 JSON logger, `<45 ns` lock-free 4096-sample ring buffer, Prometheus `/metrics`, `/healthz`, `/readyz` |
+| **13. Ops** | [Deployment, Docker & K8s](https://takatochi.github.io/goforge/deployment.html) | Multi-stage non-root Dockerfile, Kubernetes probes, Nginx Keep-Alive proxy, `systemd` unit |
+| **14. Perf** | [Internals & Microsecond Benchmarks](https://takatochi.github.io/goforge/benchmarks.html) | Microsecond anatomy of a 69 us request, 4-way benchmarks, tuning guide, 21-header include map |
+| **15. Recipes** | [Production Cookbook (8 Recipes)](https://takatochi.github.io/goforge/cookbook.html) | CORS/Request-Id, Idempotency Keys, Multi-Tenant DI, Outbox Workers, Circuit Breakers, Custom SQL Drivers |
+| **16. Kits** | [Official Starter Templates (`templates/`)](https://takatochi.github.io/goforge/templates.html) | 4 ready-to-build kits: Minimal API, SQLite CRUD, Blade+Livewire Dashboard, Clean Architecture + Docker |
+
 ---
 
 ## Architecture
@@ -84,7 +134,7 @@ Explore the full documentation, visual benchmarks, and run real `goforge` C++20 
 
 ### Option 1: CMake `FetchContent` (Recommended — Zero Manual Setup)
 
-Add this to your `CMakeLists.txt`. CMake automatically fetches `goforge v0.5.0`, `gorun v0.4.0`, `nlohmann_json v3.11.3`, and embedded `SQLite 3`:
+Add this to your `CMakeLists.txt`. CMake automatically fetches `goforge v0.5.1`, `gorun v0.4.0`, `nlohmann_json v3.11.3`, and embedded `SQLite 3`:
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
@@ -98,7 +148,7 @@ include(FetchContent)
 FetchContent_Declare(
     goforge
     GIT_REPOSITORY https://github.com/Takatochi/goforge.git
-    GIT_TAG        v0.5.0 # or main
+    GIT_TAG        v0.5.1 # or main
 )
 FetchContent_MakeAvailable(goforge)
 
@@ -113,7 +163,7 @@ Download the 3 header-only files (`goforge.hpp`, `gorun.hpp`, `nlohmann/json.hpp
 ```bash
 mkdir -p include/goforge include/gorun include/nlohmann
 curl -fLo include/goforge/goforge.hpp \
-  https://raw.githubusercontent.com/Takatochi/goforge/v0.5.0/single_include/goforge/goforge.hpp
+  https://raw.githubusercontent.com/Takatochi/goforge/v0.5.1/single_include/goforge/goforge.hpp
 curl -fLo include/gorun/gorun.hpp \
   https://raw.githubusercontent.com/Takatochi/gorun/v0.4.0/single_include/gorun/gorun.hpp
 curl -fLo include/nlohmann/json.hpp \
@@ -137,7 +187,7 @@ cl /std:c++20 /O2 /EHsc /Iinclude main.cpp ws2_32.lib mswsock.lib
 git submodule add https://github.com/Takatochi/gorun.git external/gorun
 git -C external/gorun checkout v0.4.0
 git submodule add https://github.com/Takatochi/goforge.git external/goforge
-git -C external/goforge checkout v0.5.0
+git -C external/goforge checkout v0.5.1
 ```
 Then in your `CMakeLists.txt`:
 ```cmake
@@ -151,7 +201,7 @@ target_link_libraries(my_service PRIVATE goforge::goforge)
 When `gorun`, `nlohmann_json`, and (optionally) `SQLite3` are installed in your prefix (e.g. `/usr/local`), install `goforge` once with `-DGOFORGE_INSTALL=ON`:
 
 ```bash
-git clone --branch v0.5.0 https://github.com/Takatochi/goforge.git
+git clone --branch v0.5.1 https://github.com/Takatochi/goforge.git
 cmake -S goforge -B goforge/build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH=/usr/local \
   -DGOFORGE_BUILD_TESTS=OFF -DGOFORGE_BUILD_EXAMPLES=OFF -DGOFORGE_BUILD_BENCHMARKS=OFF \
@@ -160,13 +210,13 @@ cmake --install goforge/build --prefix /usr/local
 ```
 Then in any downstream `CMakeLists.txt`:
 ```cmake
-find_package(goforge 0.5.0 REQUIRED CONFIG)
+find_package(goforge 0.5.1 REQUIRED CONFIG)
 target_link_libraries(my_service PRIVATE goforge::goforge)
 ```
 
 ### Option 5: vcpkg (Overlay Ports & Manifest Mode)
 
-Ready-to-use port files (`v0.5.0`, with optional `sqlite` feature) live in [`packaging/vcpkg/`](./packaging/vcpkg/):
+Ready-to-use port files (`v0.5.1`, with optional `sqlite` feature) live in [`packaging/vcpkg/`](./packaging/vcpkg/):
 
 ```bash
 git clone https://github.com/Takatochi/gorun.git
@@ -202,14 +252,14 @@ git clone https://github.com/Takatochi/gorun.git
 git clone https://github.com/Takatochi/goforge.git
 
 conan create gorun/packaging/conan --version=0.4.0 --build=missing
-conan create goforge/packaging/conan --version=0.5.0 --build=missing
+conan create goforge/packaging/conan --version=0.5.1 --build=missing
 # Optional: disable SQLite with -o goforge/*:with_sqlite=False
 ```
 
-Then add `goforge/0.5.0` to your project's `conanfile.txt`:
+Then add `goforge/0.5.1` to your project's `conanfile.txt`:
 ```ini
 [requires]
-goforge/0.5.0
+goforge/0.5.1
 
 [generators]
 CMakeDeps

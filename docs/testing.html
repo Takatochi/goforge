@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Testing &amp; Mocking Guide — goforge v0.5.1 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Security, Testing &amp; Ops</span> / <strong>11. Testing &amp; Mocking Guide</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">Zero-Socket Dispatch</span>
+        <span class="badge badge-green">DI Mock Overrides</span>
+        <span class="badge badge-purple">RecordingDbDriver + :memory: SQLite</span>
+        <span class="badge badge-amber">Livewire E2E Testing</span>
+      </div>
+      <h1>11. Testing &amp; Mocking Guide</h1>
+      <p>
+        Test your entire HTTP stack, DI graph, SQLite ORM, Blade views, Livewire sessions, and concurrent green routines
+        in milliseconds without opening a single TCP port.
+      </p>
+    </div>
+
+    <section id="in-memory">
+      <h2>1. Zero-Socket HTTP Testing with <code>dispatch()</code></h2>
+      <p>Both <code>Router::dispatch()</code> and <code>WebApp::dispatch()</code> run the exact same Trie, Middleware, Extractor, DI Scope, and Controller pipeline in-memory &mdash; eliminating port collisions and flaky socket sleeps:</p>
+      <pre><code class="lang-cpp">goforge::http::HttpRequest make_req(std::string method, std::string path, std::string body = "", std::string query = "") {
+    goforge::http::HttpRequest r;
+    r.method = std::move(method);
+    r.path = std::move(path);
+    r.raw_query = std::move(query);
+    r.body = std::move(body);
+    return r;
+}
+
+auto app = build_my_webapp();
+auto r_create = app.dispatch(make_req("POST", "/api/v1/users", R"({"name":"Ada","email":"ada@calc.org"})"));
+assert(r_create.status == 201);
+
+auto r_bad = app.dispatch(make_req("POST", "/api/v1/users", R"({"name":"","email":"not-an-email"})"));
+assert(r_bad.status == 422); // Automatic ValidatableDto rejection!
+
+// Note: always put query parameters in r.raw_query (not appended onto r.path) when building HttpRequest manually!
+auto r_list = app.dispatch(make_req("GET", "/api/v1/users", "", "page=1&amp;limit=10"));
+assert(r_list.status == 200);</code></pre>
+    </section>
+
+    <section id="di-mocks">
+      <h2>2. Swapping Dependencies with DI Overrides</h2>
+      <p>Because <code>ServiceCollection</code> uses <code>insert_or_assign</code> ("last registration wins"), tests can build the real application wiring and override just one interface with a fake/mock before <code>build()</code>:</p>
+      <pre><code class="lang-cpp">struct FakeGateway final : IPaymentGateway {
+    bool should_fail{false};
+    ChargeResult charge(std::int64_t amount) override {
+        return should_fail ? ChargeResult::declined() : ChargeResult::approved("mock_tx_1");
+    }
+};
+
+auto fake_gw = std::make_shared&lt;FakeGateway&gt;();
+auto app = build_app(make_test_config(), /*customizer=*/[&amp;](goforge::AppBuilder&amp; b) {
+    b.provide_instance&lt;IPaymentGateway&gt;(fake_gw); // Overrides production HTTP gateway!
+});
+app-&gt;start();</code></pre>
+    </section>
+
+    <section id="orm-testing">
+      <h2>3. Testing SQL Queries &amp; ORM Without External Databases</h2>
+      <div class="grid-2">
+        <div class="card card-accent">
+          <h4>Assert Generated SQL Across Dialects</h4>
+          <pre><code class="lang-cpp">auto rec = std::make_shared&lt;goforge::data::RecordingDbDriver&gt;(
+    goforge::data::SqlDialect::Postgres);
+goforge::data::DbContext db(rec);
+
+auto q = db.set&lt;User&gt;()
+    .where(goforge::query::col(&amp;User::age) &gt;= 21)
+    .to_sql();
+assert(q.sql.find("\"age\" &gt;= $1") != std::string::npos);
+assert(q.params[0].as_int64() == 21);</code></pre>
+        </div>
+        <div class="card card-green">
+          <h4>Real SQLite 3 in RAM (<code>":memory:"</code>)</h4>
+          <pre><code class="lang-cpp">auto sqlite = goforge::data::SqliteDriver::open(":memory:");
+goforge::data::DbContext db(sqlite, pool);
+db.migrate(all_migrations()); // Runs full DDL + triggers + FKs!
+
+User u{0, "Ada", "ada@calc.org", "admin", 36, true, std::nullopt};
+db.add(u);
+db.save_changes();
+assert(u.id == 1);</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="blade-live-testing">
+      <h2>4. Testing Blade Views &amp; Livewire Interactive Actions</h2>
+      <p>Drive your full interactive UI (SSR &rarr; session creation &rarr; clicks/forms &rarr; DOM HTML + toast assertions) in pure C++ unit tests:</p>
+      <pre><code class="lang-cpp">// 1. Initial SSR page load -> captures X-GF-Live-Session header
+auto r_page = app.dispatch(make_req("GET", "/pay/cs_demo_123"));
+assert(r_page.status == 200);
+assert(r_page.body.find("Pro Plan") != std::string::npos);
+const std::string sid = r_page.headers.get_or("X-GF-Live-Session");
+assert(sid.starts_with("gfl_"));
+
+// 2. Simulate user submitting the Livewire form
+auto r_act = app.dispatch(make_req("POST", "/__goforge/live/action",
+    goforge::Json{
+        {"session_id", sid},
+        {"action", "pay"},
+        {"inputs", {{"card_number", "4242 4242 4242 4242"}}}
+    }.dump()));
+
+assert(r_act.status == 200);
+auto payload = goforge::Json::parse(r_act.body);
+assert(payload["html"].get&lt;std::string&gt;().find("Payment Approved") != std::string::npos);
+assert(payload["toast"].get&lt;std::string&gt;().find("Approved") != std::string::npos);</code></pre>
+    </section>
+
+    <section id="concurrency-testing">
+      <h2>5. Concurrency &amp; Stress Testing with <code>gorun::Scope</code></h2>
+      <p>Verify idempotency, rate limits, and scoped DI isolation under real M:N concurrency:</p>
+      <pre><code class="lang-cpp">std::atomic&lt;int&gt; ok{0}, rejected{0};
+{
+    gorun::Scope scope;
+    for (int i = 0; i &lt; 20; ++i) {
+        gorun::go([&amp;]() {
+            auto r = app.dispatch(make_req("POST", "/api/v1/payments", body));
+            if (r.status == 201) ok.fetch_add(1);
+            else if (r.status == 429) rejected.fetch_add(1);
+        });
+    }
+} // Structured concurrency: waits for all 20 green routines before assertions!</code></pre>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./observability.html">Observability</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

@@ -383,12 +383,38 @@
       <li><a href="#guide-blade">7. Blade Templates &amp; Livewire</a></li>
     </ul>
 
+    <div class="nav-section">Prologue &amp; Guides</div>
+    <ul class="nav-list">
+      <li><a href="./getting-started.html">Getting Started &amp; Install</a></li>
+      <li><a href="./architecture.html">Architecture &amp; Lifecycle</a></li>
+      <li><a href="./templates.html">Starter Templates (4 Kits)</a></li>
+      <li><a href="./cookbook.html">Production Cookbook (8)</a></li>
+    </ul>
+
+    <div class="nav-section">Deep-Dive Reference (14 Pages)</div>
+    <ul class="nav-list">
+      <li><a href="./di.html">01. Dependency Injection</a></li>
+      <li><a href="./lifecycle.html">02. App, Lifecycle &amp; Pool</a></li>
+      <li><a href="./http.html">03. HTTP/1.1 Server &amp; Parser</a></li>
+      <li><a href="./router.html">04. Trie Router &amp; Middleware</a></li>
+      <li><a href="./webapp-json.html">05. WebApp, Extractors &amp; JSON</a></li>
+      <li><a href="./query.html">06. Fluent LINQ Query AST</a></li>
+      <li><a href="./orm.html">07. EF-Style ORM &amp; SQLite 3</a></li>
+      <li><a href="./blade.html">08. Laravel Blade Engine</a></li>
+      <li><a href="./livewire.html">09. Livewire Reactive UI</a></li>
+      <li><a href="./security.html">10. Security &amp; Hardening</a></li>
+      <li><a href="./testing.html">11. Testing &amp; Mocking</a></li>
+      <li><a href="./observability.html">12. Logging, Metrics &amp; Healthz</a></li>
+      <li><a href="./deployment.html">13. Deployment &amp; Docker/K8s</a></li>
+      <li><a href="./benchmarks.html">14. Internals &amp; Benchmarks</a></li>
+    </ul>
+
     <div class="nav-section">Performance &amp; Quality</div>
     <ul class="nav-list">
       <li><a href="#benchmarks">4-Way HTTP Benchmarks</a></li>
       <li><a href="#comparison">Framework Comparison</a></li>
       <li><a href="#tests">51 Verification Tests</a></li>
-      <li><a href="#changelog">Changelog (v0.5.0)</a></li>
+      <li><a href="#changelog">Changelog (v0.5.1)</a></li>
     </ul>
   </aside>
 
@@ -398,7 +424,7 @@
     <div class="hero">
       <div class="hero-left">
         <div class="badges">
-          <span class="badge">Version: v0.5.0</span>
+          <span class="badge">Version: v0.5.1</span>
           <span class="badge">C++20 / C++23</span>
           <span class="badge">Header-Only (Fx + Gin + ORM + Blade + Livewire)</span>
           <span class="badge">100% Native gorun::net (Zero Asio)</span>
@@ -412,15 +438,97 @@
           <strong>1 green routine per connection</strong> on top of <a href="https://takatochi.github.io/gorun/" style="color: var(--accent);">gorun</a> — zero callback hell, zero viral <code>co_await</code>.
         </p>
         <div class="hero-links">
-          <a class="btn btn-primary" href="#playground">Try Live C++20 Playground</a>
-          <a class="btn btn-secondary" href="https://github.com/Takatochi/goforge">GitHub Repository</a>
-          <a class="btn btn-secondary" href="https://takatochi.github.io/gorun/">gorun Runtime Docs</a>
+          <a class="btn btn-primary" href="./getting-started.html">Get Started (5 Min)</a>
+          <a class="btn btn-run" href="./templates.html">4 Starter Templates</a>
+          <a class="btn btn-secondary" href="#modules">18-Page Reference Manual</a>
+          <a class="btn btn-secondary" href="#playground">Live C++20 Playground</a>
+          <a class="btn btn-secondary" href="https://github.com/Takatochi/goforge">GitHub</a>
         </div>
       </div>
       <div class="hero-logo-box">
         <img src="./logo.png" onerror="this.src='./logo.svg'" alt="goforge emblem" />
       </div>
     </div>
+
+    <!-- COMPLETE 18-PAGE MODULE REFERENCE -->
+    <section id="modules">
+      <h2>Complete Laravel/Go-Scale Documentation Portal (18 Dedicated Pages + 4 Starter Kits)</h2>
+      <p>Every concept, module, security guarantee, operational recipe, and boilerplate in <code>goforge v0.5.1</code> has its own dedicated page with <strong>Ctrl+K instant search</strong> and right-side scrollspy navigation:</p>
+      <div class="grid-2">
+        <a class="card card-green" href="./getting-started.html" style="text-decoration:none;display:block;">
+          <h4>Getting Started &amp; 6 Install Methods &rarr;</h4>
+          <p style="margin:0;">Compiler matrix, FetchContent/Single-Header/vcpkg/Conan, 5-minute API + Blade app &amp; folder layouts.</p>
+        </a>
+        <a class="card card-accent" href="./architecture.html" style="text-decoration:none;display:block;">
+          <h4>Architecture &amp; Request Lifecycle &rarr;</h4>
+          <p style="margin:0;">10-stage TCP-to-RAII request lifecycle, Clean Architecture 5/5 SOLID layers &amp; modular Fx DI wiring.</p>
+        </a>
+        <a class="card card-accent" href="./di.html" style="text-decoration:none;display:block;">
+          <h4>01. Dependency Injection (<code>di.hpp</code>) &rarr;</h4>
+          <p style="margin:0;">Singleton/Scoped/Transient, 3-color DFS cycles, captive scope guard, transient pinning &amp; 15&ndash;35 ns lock-free fast path.</p>
+        </a>
+        <a class="card card-green" href="./lifecycle.html" style="text-decoration:none;display:block;">
+          <h4>02. App, Lifecycle &amp; BlockingPool (<code>app.hpp</code>) &rarr;</h4>
+          <p style="margin:0;">FIFO startup + reverse rollback, 5-phase graceful teardown, 25 ms lock-free signal poll, and <code>BlockingPool</code> OS offload.</p>
+        </a>
+        <a class="card card-accent" href="./http.html" style="text-decoration:none;display:block;">
+          <h4>03. HTTP/1.1 Server &amp; Parser (<code>http/</code>) &rarr;</h4>
+          <p style="margin:0;">Native <code>gorun::net</code> (IOCP/epoll/kqueue), RFC 9112 smuggling protection, 16 KiB/4 MiB guards, and &lt;1 ms Keep-Alive wake/drain.</p>
+        </a>
+        <a class="card card-green" href="./router.html" style="text-decoration:none;display:block;">
+          <h4>04. Trie Router, Context &amp; Middleware (<code>web/</code>) &rarr;</h4>
+          <p style="margin:0;">Zero-alloc transparent <code>string_view</code> Segment Trie, auto 405+Allow, onion middleware, <code>recovery</code>/<code>timeout</code>/<code>rate_limit</code>/<code>bearer_auth</code>.</p>
+        </a>
+        <a class="card card-accent" href="./webapp-json.html" style="text-decoration:none;display:block;">
+          <h4>05. WebApp, Extractors &amp; JSON DTOs (<code>web_app.hpp</code>) &rarr;</h4>
+          <p style="margin:0;">Zero-lambda <code>ControllerGroup</code>, <code>Body</code>/<code>Path</code>/<code>Query</code>/<code>Header</code>, smart return types, <code>std::optional</code> ADL &amp; 400/422 validation.</p>
+        </a>
+        <a class="card card-green" href="./query.html" style="text-decoration:none;display:block;">
+          <h4>06. Fluent LINQ Query AST (<code>query.hpp</code>) &rarr;</h4>
+          <p style="margin:0;"><code>GOFORGE_MODEL_TABLE</code> (24 cols), compile-time Expression Trees, <code>it</code> placeholder, <code>GF_FN</code>, grouping/joins &amp; overflow-safe pagination.</p>
+        </a>
+        <a class="card card-accent" href="./orm.html" style="text-decoration:none;display:block;">
+          <h4>07. EF-Style ORM &amp; SQLite 3 (<code>data/</code>) &rarr;</h4>
+          <p style="margin:0;">Multi-dialect SQLite/Postgres/MySQL SQL compiler, <code>DbContext</code>/<code>DbSet&lt;T&gt;</code>, UoW transactions, migrations &amp; re-entrant WAL offloading.</p>
+        </a>
+        <a class="card card-green" href="./blade.html" style="text-decoration:none;display:block;">
+          <h4>08. Laravel Blade Engine (<code>blade.hpp</code>) &rarr;</h4>
+          <p style="margin:0;">All 22 directives, <code>@extends</code>/<code>@section</code>/<code>@yield</code>/<code>@include</code>, auto XSS escape, expression engine, AST cache &amp; hot-reload.</p>
+        </a>
+        <a class="card card-accent" href="./livewire.html" style="text-decoration:none;display:block;">
+          <h4>09. Livewire Reactive UI (<code>live.hpp</code>) &rarr;</h4>
+          <p style="margin:0;"><code>Component</code> &amp; <code>BladeComponent</code>, all <code>gf-*</code> attributes, ~3 KB focus-preserving DOM morpher, 30 min TTL sessions &amp; <code>HtmlBuilder</code>.</p>
+        </a>
+        <a class="card card-green" href="./security.html" style="text-decoration:none;display:block;">
+          <h4>10. Security, Auth &amp; Hardening &rarr;</h4>
+          <p style="margin:0;">RFC 9112 smuggling defense, purpose-isolated JWTs, constant-time HMAC, <code>Redacted&lt;T&gt;</code>, XSS &amp; SQLi immunity.</p>
+        </a>
+        <a class="card card-accent" href="./testing.html" style="text-decoration:none;display:block;">
+          <h4>11. Testing &amp; Mocking Guide &rarr;</h4>
+          <p style="margin:0;">Zero-socket <code>dispatch()</code>, DI overrides, <code>RecordingDbDriver</code>, <code>:memory:</code> SQLite &amp; Livewire E2E tests.</p>
+        </a>
+        <a class="card card-green" href="./observability.html" style="text-decoration:none;display:block;">
+          <h4>12. Logging, Metrics &amp; Healthz (<code>obs/</code>) &rarr;</h4>
+          <p style="margin:0;">RFC-8259 JSON logger, &lt;45 ns lock-free 4096-sample latency ring buffer (p50/p95/p99), Prometheus exposition &amp; K8s probes.</p>
+        </a>
+        <a class="card card-accent" href="./deployment.html" style="text-decoration:none;display:block;">
+          <h4>13. Deployment, Docker, K8s &amp; Nginx &rarr;</h4>
+          <p style="margin:0;">Non-root multi-stage Dockerfile, Kubernetes probes &amp; scrape annotations, Nginx Keep-Alive proxy &amp; <code>systemd</code>.</p>
+        </a>
+        <a class="card card-amber" href="./benchmarks.html" style="text-decoration:none;display:block;">
+          <h4>14. Internals &amp; Microsecond Benchmarks &rarr;</h4>
+          <p style="margin:0;">Microsecond-by-microsecond breakdown of a 69 &mu;s Keep-Alive request, 4-way benchmarks, tuning guide &amp; 21-header include map.</p>
+        </a>
+        <a class="card card-green" href="./cookbook.html" style="text-decoration:none;display:block;">
+          <h4>15. Production Cookbook (8 Recipes) &rarr;</h4>
+          <p style="margin:0;">CORS/Request-Id, Idempotency Keys, Multi-Tenant Scoped DI, Outbox Workers, Circuit Breakers &amp; Custom SQL Drivers.</p>
+        </a>
+        <a class="card card-amber" href="./templates.html" style="text-decoration:none;display:block;">
+          <h4>16. Official Starter Templates (4 Kits) &rarr;</h4>
+          <p style="margin:0;">Minimal API, SQLite CRUD, Blade + Livewire Dashboard &amp; Clean Architecture + Docker with 1-click Copy &amp; Download.</p>
+        </a>
+      </div>
+    </section>
 
     <!-- LIVE PLAYGROUND -->
     <section id="playground">
@@ -530,7 +638,7 @@
       </div>
 
       <div class="install-panel" data-install="0">
-        <p><strong>Recommended for CMake projects</strong> &mdash; automatically pulls <code>goforge v0.5.0</code>, <code>gorun v0.4.0</code>, <code>nlohmann/json</code>, and embedded SQLite 3 (pass <code>-DGOFORGE_ENABLE_SQLITE=OFF</code> if you do not need SQLite):</p>
+        <p><strong>Recommended for CMake projects</strong> &mdash; automatically pulls <code>goforge v0.5.1</code>, <code>gorun v0.4.0</code>, <code>nlohmann/json</code>, and embedded SQLite 3 (pass <code>-DGOFORGE_ENABLE_SQLITE=OFF</code> if you do not need SQLite):</p>
         <pre><code>cmake_minimum_required(VERSION 3.20)
 project(my_service LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -539,7 +647,7 @@ include(FetchContent)
 FetchContent_Declare(
     goforge
     GIT_REPOSITORY https://github.com/Takatochi/goforge.git
-    GIT_TAG        v0.5.0
+    GIT_TAG        v0.5.1
 )
 FetchContent_MakeAvailable(goforge)
 
@@ -551,7 +659,7 @@ target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
         <p>Drop in 3 single-header files (no CMake needed) and compile directly:</p>
         <pre><code>mkdir -p include/goforge include/gorun include/nlohmann
 curl -fLo include/goforge/goforge.hpp \
-  https://raw.githubusercontent.com/Takatochi/goforge/v0.5.0/single_include/goforge/goforge.hpp
+  https://raw.githubusercontent.com/Takatochi/goforge/v0.5.1/single_include/goforge/goforge.hpp
 curl -fLo include/gorun/gorun.hpp \
   https://raw.githubusercontent.com/Takatochi/gorun/v0.4.0/single_include/gorun/gorun.hpp
 curl -fLo include/nlohmann/json.hpp \
@@ -570,7 +678,7 @@ cl /std:c++20 /O2 /EHsc /Iinclude main.cpp ws2_32.lib mswsock.lib</code></pre>
         <pre><code>git submodule add https://github.com/Takatochi/gorun.git external/gorun
 git -C external/gorun checkout v0.4.0
 git submodule add https://github.com/Takatochi/goforge.git external/goforge
-git -C external/goforge checkout v0.5.0</code></pre>
+git -C external/goforge checkout v0.5.1</code></pre>
         <pre><code>set(GOFORGE_LOCAL_GORUN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/gorun" CACHE PATH "" FORCE)
 add_subdirectory(external/goforge)
 target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
@@ -578,18 +686,18 @@ target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
 
       <div class="install-panel" data-install="3" style="display:none;">
         <p>Install once into a shared prefix (with <code>gorun</code> and <code>nlohmann_json</code> already installed in that prefix) and consume via <code>find_package</code>:</p>
-        <pre><code>git clone --branch v0.5.0 https://github.com/Takatochi/goforge.git
+        <pre><code>git clone --branch v0.5.1 https://github.com/Takatochi/goforge.git
 cmake -S goforge -B goforge/build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH=/usr/local \
   -DGOFORGE_BUILD_TESTS=OFF -DGOFORGE_BUILD_EXAMPLES=OFF -DGOFORGE_BUILD_BENCHMARKS=OFF \
   -DGOFORGE_INSTALL=ON
 cmake --install goforge/build --prefix /usr/local</code></pre>
-        <pre><code>find_package(goforge 0.5.0 REQUIRED CONFIG)
+        <pre><code>find_package(goforge 0.5.1 REQUIRED CONFIG)
 target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
       </div>
 
       <div class="install-panel" data-install="4" style="display:none;">
-        <p>Install via <code>vcpkg</code> overlay ports (<code>v0.5.0</code> with optional <code>sqlite</code> feature):</p>
+        <p>Install via <code>vcpkg</code> overlay ports (<code>v0.5.1</code> with optional <code>sqlite</code> feature):</p>
         <pre><code>git clone https://github.com/Takatochi/gorun.git
 git clone https://github.com/Takatochi/goforge.git
 
@@ -606,15 +714,15 @@ target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
       </div>
 
       <div class="install-panel" data-install="5" style="display:none;">
-        <p>Build both recipes into your local Conan 2.0 cache (<code>v0.5.0</code> + <code>with_sqlite</code> option):</p>
+        <p>Build both recipes into your local Conan 2.0 cache (<code>v0.5.1</code> + <code>with_sqlite</code> option):</p>
         <pre><code>git clone https://github.com/Takatochi/gorun.git
 git clone https://github.com/Takatochi/goforge.git
 
 conan create gorun/packaging/conan --version=0.4.0 --build=missing
-conan create goforge/packaging/conan --version=0.5.0 --build=missing</code></pre>
+conan create goforge/packaging/conan --version=0.5.1 --build=missing</code></pre>
         <pre><code># conanfile.txt
 [requires]
-goforge/0.5.0
+goforge/0.5.1
 
 [generators]
 CMakeDeps
@@ -977,17 +1085,17 @@ health.mount(router, metrics);</code></pre>
       <h2>Release Notes &amp; Changelog</h2>
       <div class="grid-2">
         <div class="card card-green">
+          <h4>v0.5.1 &mdash; 19-Page Laravel/Go-Scale Docs Portal &amp; 4 Starter Kits (2026-12-02)</h4>
+          <p>
+            <strong>Full Documentation Portal:</strong> 3-column layout with sticky right-side scrollspy TOC, <strong>Ctrl+K</strong> global search across 126 indexed sections, 18 deep-dive reference/guide/cookbook pages covering all 21 headers down to microsecond internals.<br/>
+            <strong>4 Starter Templates (<code>templates/</code>):</strong> Minimal JSON API, EF-Style SQLite CRUD, Blade + Livewire Dashboard, and Clean Architecture + Docker (all verified with GCC <code>-Wall -Wextra -Wpedantic</code>).
+          </p>
+        </div>
+        <div class="card card-accent">
           <h4>v0.5.0 &mdash; Laravel Blade Templates &amp; Livewire Server-Driven UI (2026-12-01)</h4>
           <p>
             <strong>Blade Engine (<code>goforge::blade</code>):</strong> Full AST template compiler supporting <code>{{ expr }}</code> (auto XSS escape), <code>{!! raw !!}</code>, <code>@if/@elseif/@else/@endif</code>, <code>@unless</code>, <code>@isset</code>, <code>@empty</code>, <code>@foreach/@forelse</code> (<code>loop.*</code>), <code>@selected/@checked/@disabled</code>, <code>@extends/@section/@yield/@include</code>, dot-notation view loading, and <strong>live hot-reload</strong>.<br/>
             <strong>Livewire UI (<code>goforge::live</code>):</strong> Stateful C++20 <code>Component</code> / <code>BladeComponent</code> with DI injection, <code>WebApp::blade()</code> &amp; <code>WebApp::live&lt;Comp&gt;()</code>, and built-in ~3 KB DOM-morphing runtime (<code>/__goforge/live.js</code>).
-          </p>
-        </div>
-        <div class="card card-accent">
-          <h4>v0.4.1 &mdash; Security, Memory Safety &amp; ORM Hardening (2026-12-01)</h4>
-          <p>
-            <strong>DI &amp; Lifecycle:</strong> Prevented dangling references on <code>Lifetime::Transient</code> reference resolution, pinned transient parameters in <code>invoke()</code> / <code>Router</code>, guarded default-constructed <code>ServiceProvider</code>, and tracked <code>App::run_until_signal()</code> polling in <code>bg_wg_</code>.<br/>
-            <strong>HTTP &amp; ORM:</strong> Rejected duplicate <code>Content-Length</code> / invalid headers (RFC 9112), added <code>param_as&lt;bool&gt;()</code>, guarded empty SQLite <code>BLOB</code>/<code>TEXT</code>, escaped SQL identifiers, and eliminated <code>paginate()</code> overflow.
           </p>
         </div>
       </div>
