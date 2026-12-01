@@ -2,6 +2,27 @@
 
 All notable changes to `goforge` are documented in this file.
 
+## [v0.4.1] - 2026-12-01
+
+### Security & Bug Fixes
+- **DI Container (`include/goforge/di.hpp`, `include/goforge/web/router.hpp`):**
+  - Prevented dangling references (use-after-free) when resolving `Lifetime::Transient` services by reference: `ServiceProvider::resolve<T>()` and `ServiceScope::resolve<T>()` now throw `DiError` directing callers to `resolve_ptr<T>()`, while `invoke()` and adapted `Router` handlers/controllers pin `Transient` `std::shared_ptr` instances for the full duration of the call.
+  - Added a null-state check in `ServiceProvider::resolve_erased()` so calling resolve on a default-constructed `ServiceProvider` throws `ServiceNotFoundError` instead of dereferencing `nullptr`.
+- **Application Lifecycle (`include/goforge/app.hpp`):**
+  - Tracked the `App::run_until_signal()` signal-polling green routine via `spawn_background()` and `gorun::select(..., ctx.on_done(...))`, eliminating a potential use-after-free on immediate teardown, and restored previous `SIGINT`/`SIGTERM` handlers on exit.
+- **HTTP/1.1 Parser Hardening (`include/goforge/http/http_types.hpp`):**
+  - Rejected duplicate `Content-Length` headers, unsupported `Transfer-Encoding` headers, and whitespace inside header field names (RFC 9112 §5.1 / §6.3) with `400 Bad Request` to prevent HTTP request smuggling and Keep-Alive desynchronization.
+- **SQLite 3 Driver & Multi-Dialect ORM (`include/goforge/data/`):**
+  - Guarded `SqliteDriver::query()` against `nullptr` / zero-length `SQLITE_BLOB` and `SQLITE_TEXT` columns to eliminate `std::string(nullptr, 0)` undefined behavior.
+  - Fixed MySQL `OFFSET` without `LIMIT` in `DbSet<T>::to_sql()` (`LIMIT 18446744073709551615` instead of invalid `LIMIT ALL`), added identifier quote escaping in `quote_ident()`, and handled edge-case `INSERT`/`UPDATE` statements for `id`-only models.
+- **Pagination & Web Ergonomics (`include/goforge/query.hpp`, `include/goforge/data/db_context.hpp`, `include/goforge/web/`):**
+  - Eliminated `std::size_t` overflow in `QuerySeq<T>::paginate()` and `DbSet<T>::paginate()` for very large `page` or `page_size` values.
+  - Added `bool` parsing support to `HttpContext::param_as<bool>()` and `query_as<bool>()` (fixing C++20 `std::from_chars` compilation failure) and guarded `write_handler_result()` against `nullptr` `const char*` returns.
+
+### Changed
+- Regenerated `single_include/goforge/goforge.hpp` (19 inlined headers).
+- Expanded automated verification suite to **48 tests across 7 test suites** with dedicated regression coverage for every fix above.
+
 ## [v0.4.0] - 2026-11-22
 
 ### Changed / Breaking

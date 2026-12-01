@@ -83,7 +83,7 @@ Explore the full documentation, visual benchmarks, and run real `goforge` C++20 
 
 ### Option 1: CMake `FetchContent` (Recommended — Zero Manual Setup)
 
-Add this to your `CMakeLists.txt`. CMake automatically fetches `goforge v0.4.0`, `gorun v0.4.0`, `nlohmann_json v3.11.3`, and embedded `SQLite 3`:
+Add this to your `CMakeLists.txt`. CMake automatically fetches `goforge v0.4.1`, `gorun v0.4.0`, `nlohmann_json v3.11.3`, and embedded `SQLite 3`:
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
@@ -97,7 +97,7 @@ include(FetchContent)
 FetchContent_Declare(
     goforge
     GIT_REPOSITORY https://github.com/Takatochi/goforge.git
-    GIT_TAG        v0.4.0 # or main
+    GIT_TAG        v0.4.1 # or main
 )
 FetchContent_MakeAvailable(goforge)
 
@@ -112,7 +112,7 @@ Download the 3 header-only files (`goforge.hpp`, `gorun.hpp`, `nlohmann/json.hpp
 ```bash
 mkdir -p include/goforge include/gorun include/nlohmann
 curl -fLo include/goforge/goforge.hpp \
-  https://raw.githubusercontent.com/Takatochi/goforge/v0.4.0/single_include/goforge/goforge.hpp
+  https://raw.githubusercontent.com/Takatochi/goforge/v0.4.1/single_include/goforge/goforge.hpp
 curl -fLo include/gorun/gorun.hpp \
   https://raw.githubusercontent.com/Takatochi/gorun/v0.4.0/single_include/gorun/gorun.hpp
 curl -fLo include/nlohmann/json.hpp \
@@ -136,7 +136,7 @@ cl /std:c++20 /O2 /EHsc /Iinclude main.cpp ws2_32.lib mswsock.lib
 git submodule add https://github.com/Takatochi/gorun.git external/gorun
 git -C external/gorun checkout v0.4.0
 git submodule add https://github.com/Takatochi/goforge.git external/goforge
-git -C external/goforge checkout v0.4.0
+git -C external/goforge checkout v0.4.1
 ```
 Then in your `CMakeLists.txt`:
 ```cmake
@@ -150,7 +150,7 @@ target_link_libraries(my_service PRIVATE goforge::goforge)
 When `gorun`, `nlohmann_json`, and (optionally) `SQLite3` are installed in your prefix (e.g. `/usr/local`), install `goforge` once with `-DGOFORGE_INSTALL=ON`:
 
 ```bash
-git clone --branch v0.4.0 https://github.com/Takatochi/goforge.git
+git clone --branch v0.4.1 https://github.com/Takatochi/goforge.git
 cmake -S goforge -B goforge/build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH=/usr/local \
   -DGOFORGE_BUILD_TESTS=OFF -DGOFORGE_BUILD_EXAMPLES=OFF -DGOFORGE_BUILD_BENCHMARKS=OFF \
@@ -159,13 +159,13 @@ cmake --install goforge/build --prefix /usr/local
 ```
 Then in any downstream `CMakeLists.txt`:
 ```cmake
-find_package(goforge 0.4.0 REQUIRED CONFIG)
+find_package(goforge 0.4.1 REQUIRED CONFIG)
 target_link_libraries(my_service PRIVATE goforge::goforge)
 ```
 
 ### Option 5: vcpkg (Overlay Ports & Manifest Mode)
 
-Ready-to-use port files (with verified `v0.4.0` SHA512 and optional `sqlite` feature) live in [`packaging/vcpkg/`](./packaging/vcpkg/):
+Ready-to-use port files (`v0.4.1`, with optional `sqlite` feature) live in [`packaging/vcpkg/`](./packaging/vcpkg/):
 
 ```bash
 git clone https://github.com/Takatochi/gorun.git
@@ -201,14 +201,14 @@ git clone https://github.com/Takatochi/gorun.git
 git clone https://github.com/Takatochi/goforge.git
 
 conan create gorun/packaging/conan --version=0.4.0 --build=missing
-conan create goforge/packaging/conan --version=0.4.0 --build=missing
+conan create goforge/packaging/conan --version=0.4.1 --build=missing
 # Optional: disable SQLite with -o goforge/*:with_sqlite=False
 ```
 
-Then add `goforge/0.4.0` to your project's `conanfile.txt`:
+Then add `goforge/0.4.1` to your project's `conanfile.txt`:
 ```ini
 [requires]
-goforge/0.4.0
+goforge/0.4.1
 
 [generators]
 CMakeDeps
@@ -433,17 +433,17 @@ router.get("/api/v1/io-wait", [](goforge::web::HttpContext& c) {
 
 ---
 
-## Verification Test Suites (45 Automated Tests Across 7 Suites)
+## Verification Test Suites (48 Automated Tests Across 7 Suites)
 
 | Test Suite | Coverage | Result |
 | :--- | :--- | :---: |
-| [test_stage1_di.cpp](./tests/test_stage1_di.cpp) | 10 tests: `Singleton`/`Transient`/`Scoped`, auto-DI, missing/cycle/captive validation, `Lifecycle` FIFO/LIFO + rollback, `BlockingPool`, 200 concurrent scopes | **10/10 PASSED** |
-| [test_stage2_http.cpp](./tests/test_stage2_http.cpp) | 7 tests: HTTP/1.1 Keep-Alive, exception isolation (`500`), protocol bounds (`400`/`413`), 300 concurrent requests with `gorun` primitives, zero OS-thread blocking proof | **7/7 PASSED** |
+| [test_stage1_di.cpp](./tests/test_stage1_di.cpp) | 11 tests: `Singleton`/`Transient`/`Scoped`, auto-DI, Transient ref safety, missing/cycle/captive validation, `Lifecycle` FIFO/LIFO + rollback, `BlockingPool`, `run_until_signal` teardown, 200 concurrent scopes | **11/11 PASSED** |
+| [test_stage2_http.cpp](./tests/test_stage2_http.cpp) | 8 tests: HTTP/1.1 Keep-Alive, exception isolation (`500`), protocol bounds & smuggling hardening (`400`/`413`), 300 concurrent requests with `gorun` primitives, zero OS-thread blocking proof | **8/8 PASSED** |
 | [test_stage3_web.cpp](./tests/test_stage3_web.cpp) | 8 tests: Trie Router (`:param`, `*wildcard`, `404`, `405` + `Allow`), URL decoding, nested `RouteGroup`, DI handlers, `Recovery`, `Timeout` (`504`), `RateLimit` (`429`/queue), live CRUD | **8/8 PASSED** |
 | [test_stage4_prod.cpp](./tests/test_stage4_prod.cpp) | 4 tests: RFC-8259 `StructuredLogger`, `MetricsRegistry` (`p50`/`p95`/`p99`, Prometheus), `HealthRegistry` (`/healthz`, `/readyz` 200/503), live graceful draining | **4/4 PASSED** |
 | [test_stage5_json.cpp](./tests/test_stage5_json.cpp) | 6 tests: `goforge::H`, `GOFORGE_JSON_DTO` / `GOFORGE_JSON_DTO_DEFAULT`, `std::optional<T>`, `c.bind_json<T>()` (`400` / `422` auto-validation), nested collections, live TCP DTO CRUD | **6/6 PASSED** |
-| [test_stage6_ergonomics_query.cpp](./tests/test_stage6_ergonomics_query.cpp) | 5 tests: `WebApp` facade, zero-lambda `ControllerGroup`, typed `Body`/`Path`/`Query`/`Header` extractors, smart returns (`Result<T>`, `optional`, `Page<T>`), fluent `goforge::query` AST + `GOFORGE_MODEL_TABLE` reflection + live TCP roundtrip | **5/5 PASSED** |
-| [test_stage7_orm_data.cpp](./tests/test_stage7_orm_data.cpp) | 5 tests: Multi-dialect SQL AST compiler (`SQLite`/`Postgres`/`MySQL`), embedded SQLite 3 `DbContext` + Unit of Work + rollback, `DbSet<T>` queries & pagination, versioned migrations, concurrent `WebApp` + `BlockingPool` + SQLite 3 REST API | **5/5 PASSED** |
+| [test_stage6_ergonomics_query.cpp](./tests/test_stage6_ergonomics_query.cpp) | 6 tests: `WebApp` facade, zero-lambda `ControllerGroup`, typed `Body`/`Path`/`Query`/`Header` extractors, `bool` params, overflow-safe `paginate()`, fluent `goforge::query` AST + `GOFORGE_MODEL_TABLE` reflection + live TCP roundtrip | **6/6 PASSED** |
+| [test_stage7_orm_data.cpp](./tests/test_stage7_orm_data.cpp) | 5 tests: Multi-dialect SQL AST compiler (`SQLite`/`Postgres`/`MySQL` + identifier escaping), embedded SQLite 3 `DbContext` + empty `BLOB`/`TEXT` + Unit of Work + rollback, `DbSet<T>` queries & pagination, versioned migrations, concurrent `WebApp` + `BlockingPool` + SQLite 3 REST API | **5/5 PASSED** |
 
 ---
 

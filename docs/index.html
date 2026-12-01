@@ -386,7 +386,8 @@
     <ul class="nav-list">
       <li><a href="#benchmarks">4-Way HTTP Benchmarks</a></li>
       <li><a href="#comparison">Framework Comparison</a></li>
-      <li><a href="#tests">45 Verification Tests</a></li>
+      <li><a href="#tests">48 Verification Tests</a></li>
+      <li><a href="#changelog">Changelog (v0.4.1)</a></li>
     </ul>
   </aside>
 
@@ -396,7 +397,7 @@
     <div class="hero">
       <div class="hero-left">
         <div class="badges">
-          <span class="badge">Version: v0.4.0</span>
+          <span class="badge">Version: v0.4.1</span>
           <span class="badge">C++20 / C++23</span>
           <span class="badge">Header-Only (Fx + Gin + Query + EF ORM)</span>
           <span class="badge">100% Native gorun::net (Zero Asio)</span>
@@ -527,7 +528,7 @@
       </div>
 
       <div class="install-panel" data-install="0">
-        <p><strong>Recommended for CMake projects</strong> &mdash; automatically pulls <code>goforge v0.4.0</code>, <code>gorun v0.4.0</code>, <code>nlohmann/json</code>, and embedded SQLite 3 (pass <code>-DGOFORGE_ENABLE_SQLITE=OFF</code> if you do not need SQLite):</p>
+        <p><strong>Recommended for CMake projects</strong> &mdash; automatically pulls <code>goforge v0.4.1</code>, <code>gorun v0.4.0</code>, <code>nlohmann/json</code>, and embedded SQLite 3 (pass <code>-DGOFORGE_ENABLE_SQLITE=OFF</code> if you do not need SQLite):</p>
         <pre><code>cmake_minimum_required(VERSION 3.20)
 project(my_service LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -536,7 +537,7 @@ include(FetchContent)
 FetchContent_Declare(
     goforge
     GIT_REPOSITORY https://github.com/Takatochi/goforge.git
-    GIT_TAG        v0.4.0
+    GIT_TAG        v0.4.1
 )
 FetchContent_MakeAvailable(goforge)
 
@@ -548,7 +549,7 @@ target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
         <p>Drop in 3 single-header files (no CMake needed) and compile directly:</p>
         <pre><code>mkdir -p include/goforge include/gorun include/nlohmann
 curl -fLo include/goforge/goforge.hpp \
-  https://raw.githubusercontent.com/Takatochi/goforge/v0.4.0/single_include/goforge/goforge.hpp
+  https://raw.githubusercontent.com/Takatochi/goforge/v0.4.1/single_include/goforge/goforge.hpp
 curl -fLo include/gorun/gorun.hpp \
   https://raw.githubusercontent.com/Takatochi/gorun/v0.4.0/single_include/gorun/gorun.hpp
 curl -fLo include/nlohmann/json.hpp \
@@ -567,7 +568,7 @@ cl /std:c++20 /O2 /EHsc /Iinclude main.cpp ws2_32.lib mswsock.lib</code></pre>
         <pre><code>git submodule add https://github.com/Takatochi/gorun.git external/gorun
 git -C external/gorun checkout v0.4.0
 git submodule add https://github.com/Takatochi/goforge.git external/goforge
-git -C external/goforge checkout v0.4.0</code></pre>
+git -C external/goforge checkout v0.4.1</code></pre>
         <pre><code>set(GOFORGE_LOCAL_GORUN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/gorun" CACHE PATH "" FORCE)
 add_subdirectory(external/goforge)
 target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
@@ -575,18 +576,18 @@ target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
 
       <div class="install-panel" data-install="3" style="display:none;">
         <p>Install once into a shared prefix (with <code>gorun</code> and <code>nlohmann_json</code> already installed in that prefix) and consume via <code>find_package</code>:</p>
-        <pre><code>git clone --branch v0.4.0 https://github.com/Takatochi/goforge.git
+        <pre><code>git clone --branch v0.4.1 https://github.com/Takatochi/goforge.git
 cmake -S goforge -B goforge/build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH=/usr/local \
   -DGOFORGE_BUILD_TESTS=OFF -DGOFORGE_BUILD_EXAMPLES=OFF -DGOFORGE_BUILD_BENCHMARKS=OFF \
   -DGOFORGE_INSTALL=ON
 cmake --install goforge/build --prefix /usr/local</code></pre>
-        <pre><code>find_package(goforge 0.4.0 REQUIRED CONFIG)
+        <pre><code>find_package(goforge 0.4.1 REQUIRED CONFIG)
 target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
       </div>
 
       <div class="install-panel" data-install="4" style="display:none;">
-        <p>Install via <code>vcpkg</code> overlay ports (with verified <code>v0.4.0</code> SHA512 and optional <code>sqlite</code> feature):</p>
+        <p>Install via <code>vcpkg</code> overlay ports (<code>v0.4.1</code> with optional <code>sqlite</code> feature):</p>
         <pre><code>git clone https://github.com/Takatochi/gorun.git
 git clone https://github.com/Takatochi/goforge.git
 
@@ -603,15 +604,15 @@ target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
       </div>
 
       <div class="install-panel" data-install="5" style="display:none;">
-        <p>Build both recipes into your local Conan 2.0 cache (verified <code>v0.4.0</code> SHA256 + <code>with_sqlite</code> option):</p>
+        <p>Build both recipes into your local Conan 2.0 cache (<code>v0.4.1</code> + <code>with_sqlite</code> option):</p>
         <pre><code>git clone https://github.com/Takatochi/gorun.git
 git clone https://github.com/Takatochi/goforge.git
 
 conan create gorun/packaging/conan --version=0.4.0 --build=missing
-conan create goforge/packaging/conan --version=0.4.0 --build=missing</code></pre>
+conan create goforge/packaging/conan --version=0.4.1 --build=missing</code></pre>
         <pre><code># conanfile.txt
 [requires]
-goforge/0.4.0
+goforge/0.4.1
 
 [generators]
 CMakeDeps
@@ -912,11 +913,11 @@ health.mount(router, metrics);</code></pre>
 
     <!-- TESTS -->
     <section id="tests">
-      <h2>45 Automated Verification Tests (7 Suites)</h2>
+      <h2>48 Automated Verification Tests (7 Suites)</h2>
       <pre><code>Test project C:/Users/nazer/OneDrive/Desktop/goforge/build
-    Start 1: goforge_stage1_tests                (10 tests: Lifetimes, Auto-DI, Cycles, Captive, Lifecycle, BlockingPool)
+    Start 1: goforge_stage1_tests                (11 tests: Lifetimes, Transient Safety, Auto-DI, Cycles, Captive, Lifecycle, BlockingPool, Signal Teardown)
 1/7 Test #1: goforge_stage1_tests ..............   Passed
-    Start 2: goforge_stage2_tests                (7 tests: Native gorun::net HTTP/1.1 Keep-Alive, 300 concurrent load, Zero OS blocking)
+    Start 2: goforge_stage2_tests                (8 tests: Native gorun::net HTTP/1.1 Keep-Alive, RFC 9112 Smuggling Hardening, 300 concurrent load)
 2/7 Test #2: goforge_stage2_tests ..............   Passed
     Start 3: goforge_stage3_tests                (8 tests: Trie Router, Groups, DI Handlers, Recovery, Timeout, RateLimit)
 3/7 Test #3: goforge_stage3_tests ..............   Passed
@@ -924,12 +925,34 @@ health.mount(router, metrics);</code></pre>
 4/7 Test #4: goforge_stage4_tests ..............   Passed
     Start 5: goforge_stage5_json_tests           (6 tests: goforge::H, GOFORGE_JSON_DTO, std::optional, 400/422 validation)
 5/7 Test #5: goforge_stage5_json_tests .........   Passed
-    Start 6: goforge_stage6_ergonomics_query     (5 tests: WebApp, Zero-Lambda Controllers, Typed Extractors, Fluent Query AST)
+    Start 6: goforge_stage6_ergonomics_query     (6 tests: WebApp, Controllers, Typed Extractors, bool params, paginate overflow guard, Query AST)
 6/7 Test #6: goforge_stage6_ergonomics_query ...   Passed
-    Start 7: goforge_stage7_orm_tests            (5 tests: Multi-Dialect SQL AST Compiler, SQLite 3 DbContext, UoW, Migrations, REST)
+    Start 7: goforge_stage7_orm_tests            (5 tests: Multi-Dialect SQL AST Compiler, SQLite 3 empty BLOB/TEXT, DbContext, UoW, Migrations, REST)
 7/7 Test #7: goforge_stage7_orm_tests ..........   Passed
 
-100% tests passed out of 7 (45/45 tests in 2.25 sec, 0 warnings under -Wall -Wextra -Wpedantic, 0 Asio dependencies)</code></pre>
+100% tests passed out of 7 (48/48 tests in 2.24 sec, 0 warnings under -Wall -Wextra -Wpedantic, 0 Asio dependencies)</code></pre>
+    </section>
+
+    <!-- CHANGELOG -->
+    <section id="changelog">
+      <h2>Release Notes &amp; Changelog</h2>
+      <div class="grid-2">
+        <div class="card card-green">
+          <h4>v0.4.1 &mdash; Security, Memory Safety &amp; ORM Hardening (2026-12-01)</h4>
+          <p>
+            <strong>DI &amp; Lifecycle:</strong> Prevented dangling references on <code>Lifetime::Transient</code> reference resolution, pinned transient parameters in <code>invoke()</code> / <code>Router</code>, guarded default-constructed <code>ServiceProvider</code>, and tracked <code>App::run_until_signal()</code> polling in <code>bg_wg_</code> with signal handler restoration.<br/>
+            <strong>HTTP &amp; Web:</strong> Rejected duplicate <code>Content-Length</code>, <code>Transfer-Encoding</code>, and invalid header names (RFC 9112); added <code>param_as&lt;bool&gt;()</code> / <code>query_as&lt;bool&gt;()</code> and <code>nullptr</code> <code>const char*</code> return guard.<br/>
+            <strong>SQLite &amp; ORM:</strong> Guarded empty <code>BLOB</code>/<code>TEXT</code> columns against UB, fixed MySQL <code>OFFSET</code> without <code>LIMIT</code>, escaped SQL identifiers, and eliminated <code>size_t</code> overflow in <code>paginate()</code>.
+          </p>
+        </div>
+        <div class="card card-accent">
+          <h4>v0.4.0 &mdash; Native <code>gorun::net</code> &amp; EF-Style ORM (2026-11-22)</h4>
+          <p>
+            Removed Standalone Asio completely in favor of native <code>gorun::net</code> (IOCP / epoll / kqueue), reaching <strong>142,643 req/s</strong> and <strong>69 us p50</strong>. Added <code>goforge::data</code> EF-style <code>DbContext</code> / <code>DbSet&lt;T&gt;</code> ORM, multi-dialect SQL AST compiler (SQLite, Postgres, MySQL), embedded SQLite 3 driver, <code>WebApp</code> facade, zero-lambda controllers, vcpkg &amp; Conan 2.0 packaging.
+          </p>
+        </div>
+      </div>
+      <p style="margin-top: 0.75rem;">Full history: <a href="https://github.com/Takatochi/goforge/blob/main/CHANGELOG.md" style="color: var(--accent);">CHANGELOG.md</a></p>
     </section>
 
     <footer>
