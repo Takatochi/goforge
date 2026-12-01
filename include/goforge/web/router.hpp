@@ -101,7 +101,9 @@ void invoke_adapted_handler(HttpContext& ctx, Invoker&& invoker, std::index_sequ
             return;
         }
 
-        // 2. Materialize each argument (extracted HTTP value, HttpContext&, or DI service)
+        // 2. Materialize each argument (extracted HTTP value, HttpContext&, or DI service).
+        //    Pin Transient DI instances for the entire duration of the handler call.
+        std::vector<std::shared_ptr<void>> di_pins;
         auto get_arg = [&]<std::size_t I>() -> decltype(auto) {
             using Param = std::tuple_element_t<I, ArgsTuple>;
             using Clean = std::remove_cvref_t<Param>;
@@ -118,9 +120,12 @@ void invoke_adapted_handler(HttpContext& ctx, Invoker&& invoker, std::index_sequ
                 using RawT = std::remove_cv_t<Elem>;
                 return std::static_pointer_cast<Elem>(ctx.resolve_ptr<RawT>());
             } else if constexpr (std::is_reference_v<Param>) {
-                return static_cast<Param>(ctx.resolve<Clean>());
+                auto ptr = ctx.resolve_ptr<Clean>();
+                di_pins.push_back(ptr);
+                return static_cast<Param>(*ptr);
             } else {
-                return ctx.resolve<Clean>();
+                auto ptr = ctx.resolve_ptr<Clean>();
+                return *ptr;
             }
         };
 
@@ -157,7 +162,8 @@ HandlerFunc adapt_handler(Fn&& fn) {
         using ControllerT = typename Traits::class_type;
         using ArgsTuple = typename Traits::args_tuple;
         return [method = fn](HttpContext& ctx) {
-            auto& controller = ctx.resolve<ControllerT>();
+            auto controller_ptr = ctx.resolve_ptr<ControllerT>();
+            auto& controller = *controller_ptr;
             auto caller = [&](auto&&... args) -> decltype(auto) {
                 return (controller.*method)(std::forward<decltype(args)>(args)...);
             };

@@ -171,10 +171,16 @@ constexpr bool is_sql_scalar_v = []() {
 }();
 
 inline std::string quote_ident(std::string_view name, SqlDialect dialect) {
-    if (dialect == SqlDialect::MySQL) {
-        return "`" + std::string(name) + "`";
+    const char q = (dialect == SqlDialect::MySQL) ? '`' : '"';
+    std::string out;
+    out.reserve(name.size() + 2);
+    out.push_back(q);
+    for (char c : name) {
+        if (c == q) out.push_back(q);
+        out.push_back(c);
     }
-    return "\"" + std::string(name) + "\"";
+    out.push_back(q);
+    return out;
 }
 
 inline std::string placeholder(std::size_t one_based_index, SqlDialect dialect) {
@@ -521,8 +527,13 @@ struct SqlCompiler {
             }()), ...);
         }, query::EntityMeta<T>::fields());
 
-        q.sql = "INSERT INTO " + detail::quote_ident(query::EntityMeta<T>::table_name, dialect) +
-                " (" + cols + ") VALUES (" + vals + ")";
+        if (cols.empty()) {
+            q.sql = "INSERT INTO " + detail::quote_ident(query::EntityMeta<T>::table_name, dialect) +
+                    (dialect == SqlDialect::MySQL ? " () VALUES ()" : " DEFAULT VALUES");
+        } else {
+            q.sql = "INSERT INTO " + detail::quote_ident(query::EntityMeta<T>::table_name, dialect) +
+                    " (" + cols + ") VALUES (" + vals + ")";
+        }
         if (dialect == SqlDialect::Postgres) {
             q.sql += " RETURNING " + detail::quote_ident("id", dialect);
         }
@@ -551,6 +562,13 @@ struct SqlCompiler {
                 }
             }()), ...);
         }, query::EntityMeta<T>::fields());
+
+        if (sets.empty()) {
+            throw std::invalid_argument(
+                "Cannot build UPDATE SQL for model '" + std::string(query::EntityMeta<T>::table_name) +
+                "' with no updatable non-id columns."
+            );
+        }
 
         q.params.emplace_back(get_entity_id(entity));
         q.sql = "UPDATE " + detail::quote_ident(query::EntityMeta<T>::table_name, dialect) +

@@ -1,6 +1,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -98,14 +99,20 @@ static void test_sql_ast_compiler_dialects() {
     GF_CHECK(ins_pg.sql.find("RETURNING \"id\"") != std::string::npos);
     GF_CHECK(ins_pg.params.size() == 6); // id==0 omitted for auto-increment!
 
-    // MySQL dialect (`ident`, ?, AUTO_INCREMENT)
+    // MySQL dialect (`ident`, ?, AUTO_INCREMENT, and OFFSET without LIMIT)
     auto my_drv = std::make_shared<RecordingDbDriver>(SqlDialect::MySQL);
     DbContext my_db(my_drv);
     auto q_my = my_db.set<Order>()
         .where(col(&Order::price) * col(&Order::qty) > 100.0 && col(&Order::qty).between(2, 10))
+        .skip(5)
         .to_sql();
     GF_CHECK(q_my.sql.find("WHERE ((`price` * `qty`) > ? AND `qty` BETWEEN ? AND ?)") != std::string::npos);
+    GF_CHECK(q_my.sql.find("LIMIT 18446744073709551615 OFFSET 5") != std::string::npos);
     GF_CHECK(q_my.params.size() == 3);
+
+    // Identifier quote escaping in SQL compiler
+    GF_CHECK(goforge::data::detail::quote_ident("weird\"col", SqlDialect::Postgres) == "\"weird\"\"col\"");
+    GF_CHECK(goforge::data::detail::quote_ident("weird`col", SqlDialect::MySQL) == "`weird``col`");
 
     std::cout << "[PASS] Test 1: Multi-dialect SQL AST compiler (Postgres / SQLite / MySQL)\n";
 }
@@ -208,6 +215,16 @@ static void test_sqlite_fluent_dbset_queries() {
 
     auto page3 = db.set<User>().order_by(&User::id).paginate(3, 2);
     GF_CHECK(page3.items.size() == 1 && page3.items[0].name == "Bohdan" && !page3.has_next && page3.has_prev);
+
+    // Overflow-safe huge page number in DbSet::paginate()
+    auto huge_page = db.set<User>().order_by(&User::id).paginate(std::numeric_limits<std::size_t>::max(), 2);
+    GF_CHECK(huge_page.total == 5 && huge_page.total_pages == 3 && huge_page.items.empty());
+
+    // Empty BLOB (returns nullptr from sqlite3_column_blob) and empty TEXT must not trigger UB
+    auto blob_rows = db.query_raw("SELECT X'', ''");
+    GF_CHECK(blob_rows.size() == 1);
+    GF_CHECK(blob_rows[0].at(0).as_string().empty());
+    GF_CHECK(blob_rows[0].at(1).as_string().empty());
 
     // Arithmetic predicate on Orders
     db.add(Order{0, 1, 50.0, 1});

@@ -425,6 +425,40 @@ void test_07_app_lifecycle_http_integration() {
     std::cout << "PASSED\n";
 }
 
+// Test 08: HTTP parser request-smuggling & RFC 9112 hardening
+void test_08_http_parser_smuggling_hardening() {
+    std::cout << "[TEST 08] HTTP parser rejects duplicate Content-Length, Transfer-Encoding & bad header names... ";
+
+    // 1. Duplicate Content-Length -> BadRequest
+    {
+        auto r = goforge::http::parse_http_headers(
+            "POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n",
+            4096, 4096
+        );
+        GOFORGE_ASSERT(r.status == goforge::http::ParseStatus::BadRequest);
+    }
+
+    // 2. Transfer-Encoding: chunked -> BadRequest
+    {
+        auto r = goforge::http::parse_http_headers(
+            "POST /x HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n",
+            4096, 4096
+        );
+        GOFORGE_ASSERT(r.status == goforge::http::ParseStatus::BadRequest);
+    }
+
+    // 3. Space before colon in header name -> BadRequest
+    {
+        auto r = goforge::http::parse_http_headers(
+            "GET /x HTTP/1.1\r\nHost : localhost\r\n\r\n",
+            4096, 4096
+        );
+        GOFORGE_ASSERT(r.status == goforge::http::ParseStatus::BadRequest);
+    }
+
+    std::cout << "PASSED\n";
+}
+
 } // namespace
 
 int main() {
@@ -440,9 +474,10 @@ int main() {
     test_05_concurrent_load_with_gorun_primitives();
     test_06_slow_handlers_do_not_block_fast_handlers();
     test_07_app_lifecycle_http_integration();
+    test_08_http_parser_smuggling_hardening();
 
     std::cout << "======================================================================\n";
-    std::cout << "  ALL 7 STAGE 2 HTTP TESTS PASSED SUCCESSFULLY!\n";
+    std::cout << "  ALL 8 STAGE 2 HTTP TESTS PASSED SUCCESSFULLY!\n";
     std::cout << "======================================================================\n";
     return 0;
 }

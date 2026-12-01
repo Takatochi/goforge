@@ -888,12 +888,12 @@ public:
         p.total = data_.size();
         p.page = page;
         p.page_size = page_size;
-        p.total_pages = (p.total == 0) ? 0 : ((p.total + page_size - 1) / page_size);
+        p.total_pages = (p.total == 0) ? 0 : (1 + (p.total - 1) / page_size);
         p.has_prev = page > 1 && p.total > 0;
         p.has_next = page < p.total_pages;
 
-        const std::size_t offset = (page - 1) * page_size;
-        if (offset < data_.size()) {
+        if (p.total > 0 && (page - 1) <= (p.total - 1) / page_size) {
+            const std::size_t offset = (page - 1) * page_size;
             const std::size_t cnt = std::min(page_size, data_.size() - offset);
             p.items.assign(
                 data_.begin() + static_cast<std::ptrdiff_t>(offset),

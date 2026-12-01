@@ -182,19 +182,26 @@ public:
      */
     void run_until_signal() {
         signal_flag().store(false, std::memory_order_release);
-        std::signal(SIGINT, &App::on_os_signal);
-        std::signal(SIGTERM, &App::on_os_signal);
+        auto prev_sigint = std::signal(SIGINT, &App::on_os_signal);
+        auto prev_sigterm = std::signal(SIGTERM, &App::on_os_signal);
+        GORUN_DEFER {
+            std::signal(SIGINT, prev_sigint);
+            std::signal(SIGTERM, prev_sigterm);
+        };
 
         start();
 
-        // Lightweight signal-polling green routine (does not block any OS worker thread)
-        gorun::go([this]() {
-            while (!app_ctx_.is_canceled() && !stopped_.load(std::memory_order_acquire)) {
+        // Tracked signal-polling green routine (awaited cleanly by bg_wg_.wait() in stop())
+        spawn_background([this](gorun::Context ctx) {
+            while (!ctx.is_canceled() && !stopped_.load(std::memory_order_acquire)) {
                 if (signal_flag().load(std::memory_order_acquire)) {
                     request_shutdown();
                     return;
                 }
-                gorun::sleep_for(std::chrono::milliseconds(25));
+                gorun::select(
+                    gorun::on_timeout(std::chrono::milliseconds(25), []() {}),
+                    ctx.on_done([]() {})
+                );
             }
         });
 
@@ -204,6 +211,8 @@ public:
 
 private:
     static std::atomic<bool>& signal_flag() noexcept {
+        static_assert(std::atomic<bool>::is_always_lock_free,
+                      "std::atomic<bool> must be lock-free for signal safety.");
         static std::atomic<bool> flag{false};
         return flag;
     }

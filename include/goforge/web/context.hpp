@@ -98,14 +98,22 @@ template <typename T>
 std::optional<T> parse_number(std::string_view sv) noexcept {
   if (sv.empty())
     return std::nullopt;
-  T value{};
-  const char *first = sv.data();
-  const char *last = first + sv.size();
-  auto [ptr, ec] = std::from_chars(first, last, value);
-  if (ec != std::errc{} || ptr != last) {
+  if constexpr (std::is_same_v<T, bool>) {
+    if (sv == "true" || sv == "1" || sv == "yes")
+      return true;
+    if (sv == "false" || sv == "0" || sv == "no")
+      return false;
     return std::nullopt;
+  } else {
+    T value{};
+    const char *first = sv.data();
+    const char *last = first + sv.size();
+    auto [ptr, ec] = std::from_chars(first, last, value);
+    if (ec != std::errc{} || ptr != last) {
+      return std::nullopt;
+    }
+    return value;
   }
-  return value;
 }
 
 } // namespace detail
@@ -454,50 +462,50 @@ public:
         fn(*this);
       }
     }
-}
+  }
 
-    void abort() noexcept {
-  aborted_ = true;
-  const std::size_t g_sz = global_handlers_ ? global_handlers_->size() : 0;
-  const std::size_t r_sz = route_handlers_ ? route_handlers_->size() : 0;
-  handler_index_ = g_sz + r_sz;
-}
+  void abort() noexcept {
+    aborted_ = true;
+    const std::size_t g_sz = global_handlers_ ? global_handlers_->size() : 0;
+    const std::size_t r_sz = route_handlers_ ? route_handlers_->size() : 0;
+    handler_index_ = g_sz + r_sz;
+  }
 
-void abort_with_text(int code, std::string msg) {
-  text(code, std::move(msg));
-  abort();
-}
+  void abort_with_text(int code, std::string msg) {
+    text(code, std::move(msg));
+    abort();
+  }
 
-void abort_with_json(int code, std::string raw_json_body) {
-  json_raw(code, std::move(raw_json_body));
-  abort();
-}
+  void abort_with_json(int code, std::string raw_json_body) {
+    json_raw(code, std::move(raw_json_body));
+    abort();
+  }
 
-void abort_with_json(int code, const char *raw_json_body) {
-  json_raw(code, std::string(raw_json_body ? raw_json_body : ""));
-  abort();
-}
+  void abort_with_json(int code, const char *raw_json_body) {
+    json_raw(code, std::string(raw_json_body ? raw_json_body : ""));
+    abort();
+  }
 
-void abort_with_json(int code, const Json &value) {
-  json(code, value);
-  abort();
-}
+  void abort_with_json(int code, const Json &value) {
+    json(code, value);
+    abort();
+  }
 
-template <typename T>
-  requires(!std::convertible_to<T, std::string_view> &&
-           !std::same_as<std::decay_t<T>, Json>)
-void abort_with_json(int code, const T &dto) {
-  json(code, dto);
-  abort();
-}
+  template <typename T>
+    requires(!std::convertible_to<T, std::string_view> &&
+             !std::same_as<std::decay_t<T>, Json>)
+  void abort_with_json(int code, const T &dto) {
+    json(code, dto);
+    abort();
+  }
 
-void abort_with_error(int code, std::string_view error_code,
-                      std::string_view message = "") {
-  error(code, error_code, message);
-  abort();
-}
+  void abort_with_error(int code, std::string_view error_code,
+                        std::string_view message = "") {
+    error(code, error_code, message);
+    abort();
+  }
 
-[[nodiscard]] bool is_aborted() const noexcept { return aborted_; }
+  [[nodiscard]] bool is_aborted() const noexcept { return aborted_; }
 };
 
 } // namespace goforge::web

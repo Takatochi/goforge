@@ -342,9 +342,10 @@ void write_handler_result(HttpContext& ctx, R&& res) {
         }
     } else if constexpr (std::is_same_v<CleanR, Json>) {
         ctx.json(200, res);
+    } else if constexpr (std::is_same_v<CleanR, const char*>) {
+        ctx.text(200, res ? std::string(res) : std::string{});
     } else if constexpr (std::is_same_v<CleanR, std::string> ||
-                         std::is_same_v<CleanR, std::string_view> ||
-                         std::is_same_v<CleanR, const char*>) {
+                         std::is_same_v<CleanR, std::string_view>) {
         ctx.text(200, std::string(res));
     } else {
         ctx.json(200, res);

@@ -452,7 +452,13 @@ inline CompiledQuery DbSet<T>::to_sql() const {
     if (limit_.has_value()) {
         q.sql += " LIMIT " + std::to_string(*limit_);
     } else if (offset_.has_value()) {
-        q.sql += (d == SqlDialect::SQLite) ? " LIMIT -1" : " LIMIT ALL";
+        if (d == SqlDialect::SQLite) {
+            q.sql += " LIMIT -1";
+        } else if (d == SqlDialect::MySQL) {
+            q.sql += " LIMIT 18446744073709551615";
+        } else {
+            q.sql += " LIMIT ALL";
+        }
     }
     if (offset_.has_value()) {
         q.sql += " OFFSET " + std::to_string(*offset_);
@@ -526,12 +532,12 @@ inline query::Page<T> DbSet<T>::paginate(std::size_t page, std::size_t page_size
     p.total = count();
     p.page = page;
     p.page_size = page_size;
-    p.total_pages = (p.total == 0) ? 0 : ((p.total + page_size - 1) / page_size);
+    p.total_pages = (p.total == 0) ? 0 : (1 + (p.total - 1) / page_size);
     p.has_prev = page > 1 && p.total > 0;
     p.has_next = page < p.total_pages;
 
-    const std::size_t off = (page - 1) * page_size;
-    if (off < p.total) {
+    if (p.total > 0 && (page - 1) <= (p.total - 1) / page_size) {
+        const std::size_t off = (page - 1) * page_size;
         p.items = skip(off).take(page_size).to_vec();
     }
     return p;

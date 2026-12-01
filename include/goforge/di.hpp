@@ -340,6 +340,9 @@ class ServiceProvider {
         : state_(std::move(state)) {}
 
     std::shared_ptr<void> resolve_erased(std::type_index key, std::string_view requested_name, ServiceScope* scope) {
+        if (!state_) {
+            throw ServiceNotFoundError("Service not registered: " + std::string(requested_name));
+        }
         auto it = state_->descriptors.find(key);
         if (it == state_->descriptors.end()) {
             throw ServiceNotFoundError("Service not registered: " + std::string(requested_name));
@@ -384,8 +387,25 @@ class ServiceProvider {
         return slot->instance;
     }
 
+    std::shared_ptr<void> resolve_ref_erased(std::type_index key, std::string_view requested_name, ServiceScope* scope) {
+        if (!state_) {
+            throw ServiceNotFoundError("Service not registered: " + std::string(requested_name));
+        }
+        auto it = state_->descriptors.find(key);
+        if (it == state_->descriptors.end()) {
+            throw ServiceNotFoundError("Service not registered: " + std::string(requested_name));
+        }
+        if (it->second.lifetime == Lifetime::Transient) {
+            throw DiError(
+                "Cannot resolve Transient service '" + it->second.name +
+                "' by reference (would create a dangling reference). Use resolve_ptr<T>() instead."
+            );
+        }
+        return resolve_erased(key, requested_name, scope);
+    }
+
     template <typename Param>
-    decltype(auto) resolve_param(ServiceScope* scope) {
+    decltype(auto) resolve_param(ServiceScope* scope, std::vector<std::shared_ptr<void>>& pins) {
         using Clean = std::remove_cvref_t<Param>;
         if constexpr (std::is_same_v<Clean, ServiceProvider>) {
             return static_cast<ServiceProvider&>(*this);
@@ -406,10 +426,11 @@ class ServiceProvider {
                 std::is_reference_v<Param> || std::is_copy_constructible_v<Clean>,
                 "Injected non-reference parameter must be copy-constructible, or take T& / const T& / std::shared_ptr<T>."
             );
-            auto ptr = std::static_pointer_cast<Clean>(
-                resolve_erased(std::type_index(typeid(Clean)), detail::type_name<Clean>(), scope)
-            );
+            auto raw = resolve_erased(std::type_index(typeid(Clean)), detail::type_name<Clean>(), scope);
+            auto ptr = std::static_pointer_cast<Clean>(raw);
             if constexpr (std::is_reference_v<Param>) {
+                // Keep Transient instances alive for the full duration of the invoke() call
+                pins.push_back(std::move(raw));
                 return static_cast<Param>(*ptr);
             } else {
                 return *ptr;
@@ -420,9 +441,10 @@ class ServiceProvider {
     template <typename Fn, typename ArgsTuple, std::size_t... Is>
     decltype(auto) invoke_impl(Fn&& fn, ServiceScope* scope, std::index_sequence<Is...>) {
         (void)scope;
+        std::vector<std::shared_ptr<void>> pins;
         return std::invoke(
             std::forward<Fn>(fn),
-            resolve_param<std::tuple_element_t<Is, ArgsTuple>>(scope)...
+            resolve_param<std::tuple_element_t<Is, ArgsTuple>>(scope, pins)...
         );
     }
 
@@ -445,10 +467,13 @@ public:
         );
     }
 
-    /// Resolves service `T` as a reference `T&`.
+    /// Resolves service `T` as a reference `T&` (Singletons and Scoped only; throws `DiError` for Transient).
     template <typename T>
     T& resolve() {
-        return *resolve_ptr<std::remove_cvref_t<T>>();
+        using RawT = std::remove_cvref_t<T>;
+        return *std::static_pointer_cast<RawT>(
+            resolve_ref_erased(std::type_index(typeid(RawT)), detail::type_name<RawT>(), nullptr)
+        );
     }
 
     /// Creates a new `ServiceScope` for per-request / per-job Scoped services.
@@ -484,7 +509,10 @@ inline std::shared_ptr<std::remove_cv_t<T>> ServiceScope::resolve_ptr() {
 
 template <typename T>
 inline T& ServiceScope::resolve() {
-    return *resolve_ptr<std::remove_cvref_t<T>>();
+    using RawT = std::remove_cvref_t<T>;
+    return *std::static_pointer_cast<RawT>(
+        root_->resolve_ref_erased(std::type_index(typeid(RawT)), detail::type_name<RawT>(), this)
+    );
 }
 
 template <typename Fn>

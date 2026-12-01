@@ -1,6 +1,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <shared_mutex>
 #include <sstream>
@@ -505,6 +506,75 @@ static void test_webapp_live_http() {
 }
 #endif
 
+struct LiveTransient {
+    static inline int live{0};
+    int tag{42};
+    LiveTransient() { ++live; }
+    ~LiveTransient() { --live; }
+};
+
+// ============================================================================
+// Test 6: Regressions (bool param/query_as, nullptr const char*, paginate overflow, Transient handler pin)
+// ============================================================================
+static void test_ergonomics_safety_regressions() {
+    // 1. QuerySeq::paginate overflow guard
+    {
+        auto seq = from({1, 2, 3, 4, 5});
+        auto huge_page = seq.paginate(std::numeric_limits<std::size_t>::max(), 10);
+        GF_CHECK(huge_page.total == 5 && huge_page.total_pages == 1 && huge_page.items.empty());
+        auto huge_size = seq.paginate(2, std::numeric_limits<std::size_t>::max());
+        GF_CHECK(huge_size.total == 5 && huge_size.total_pages == 1 && huge_size.items.empty());
+    }
+
+    // 2. param_as<bool> / query_as<bool>, nullptr const char* return, and Transient ref pinning in router
+    LiveTransient::live = 0;
+
+    auto app = WebApp::create({.port = 0})
+        .transient<LiveTransient>();
+
+    app.get("/bool/:flag", [](web::HttpContext& c) {
+        auto p = c.param_as<bool>("flag");
+        auto q = c.query_as<bool>("active");
+        c.json(200, H{
+            {"p_ok", p.has_value()},
+            {"p_val", p.value_or(false)},
+            {"q_ok", q.has_value()},
+            {"q_val", q.value_or(false)}
+        });
+    });
+
+    app.get("/nullstr", []() -> const char* { return nullptr; });
+
+    int live_in_handler = 0;
+    app.get("/transient", [&](LiveTransient& t) {
+        live_in_handler = LiveTransient::live;
+        return H{{"tag", t.tag}};
+    });
+
+    auto make_req = [](std::string path, std::string query = "") {
+        http::HttpRequest r;
+        r.method = "GET";
+        r.path = std::move(path);
+        r.raw_query = std::move(query);
+        return r;
+    };
+
+    auto r_bool = app.dispatch(make_req("/bool/true", "active=0"));
+    GF_CHECK(r_bool.status == 200);
+    auto jb = Json::parse(r_bool.body);
+    GF_CHECK(jb["p_ok"] == true && jb["p_val"] == true);
+    GF_CHECK(jb["q_ok"] == true && jb["q_val"] == false);
+
+    auto r_null = app.dispatch(make_req("/nullstr"));
+    GF_CHECK(r_null.status == 200 && r_null.body.empty());
+
+    auto r_tr = app.dispatch(make_req("/transient"));
+    GF_CHECK(r_tr.status == 200 && Json::parse(r_tr.body)["tag"] == 42);
+    GF_CHECK(live_in_handler == 1 && LiveTransient::live == 0);
+
+    std::cout << "[PASS] Test 6: Ergonomics & query safety regressions\n";
+}
+
 int main() {
     std::cout << "=== goforge Stage 6: Ergonomic WebApp, Controllers & Fluent Query AST Tests ===\n";
     test_query_ast_and_shorthand();
@@ -514,6 +584,7 @@ int main() {
 #if !defined(GORUN_DISABLE_NET)
     test_webapp_live_http();
 #endif
+    test_ergonomics_safety_regressions();
     std::cout << "=== All Stage 6 tests passed! ===\n";
     return 0;
 }

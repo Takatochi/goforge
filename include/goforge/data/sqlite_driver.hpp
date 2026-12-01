@@ -198,15 +198,19 @@ public:
         case SQLITE_TEXT: {
           const unsigned char *txt = sqlite3_column_text(stmt.get(), i);
           const int len = sqlite3_column_bytes(stmt.get(), i);
-          val = SqlValue(std::string(reinterpret_cast<const char *>(txt),
-                                     static_cast<std::size_t>(len)));
+          val = SqlValue((txt && len > 0)
+                             ? std::string(reinterpret_cast<const char *>(txt),
+                                           static_cast<std::size_t>(len))
+                             : std::string{});
           break;
         }
         case SQLITE_BLOB: {
           const void *blob = sqlite3_column_blob(stmt.get(), i);
           const int len = sqlite3_column_bytes(stmt.get(), i);
-          val = SqlValue(std::string(static_cast<const char *>(blob),
-                                     static_cast<std::size_t>(len)));
+          val = SqlValue((blob && len > 0)
+                             ? std::string(static_cast<const char *>(blob),
+                                           static_cast<std::size_t>(len))
+                             : std::string{});
           break;
         }
         default:

@@ -317,6 +317,7 @@ inline ParseHeaderResult parse_http_headers(
     }
 
     // 2. Parse header lines
+    bool seen_content_length = false;
     if (first_crlf != std::string_view::npos) {
         std::size_t pos = first_crlf + 2;
         while (pos < head.size()) {
@@ -333,7 +334,28 @@ inline ParseHeaderResult parse_http_headers(
                 return res;
             }
             std::string_view name = line.substr(0, colon);
+            // RFC 9112 §5.1: no whitespace is allowed in header field-name (including before ':')
+            if (name.find_first_of(" \t\r\n") != std::string_view::npos) {
+                res.status = ParseStatus::BadRequest;
+                return res;
+            }
             std::string_view val = detail::trim_ows(line.substr(colon + 1));
+
+            std::string lower_name = detail::to_lower_ascii(name);
+            if (lower_name == "content-length") {
+                if (seen_content_length) {
+                    // RFC 9112 §6.3: reject duplicate Content-Length to prevent request smuggling
+                    res.status = ParseStatus::BadRequest;
+                    return res;
+                }
+                seen_content_length = true;
+            } else if (lower_name == "transfer-encoding") {
+                // Chunked / non-identity Transfer-Encoding is not supported; reject cleanly
+                // so the keep-alive stream cannot be desynchronized.
+                res.status = ParseStatus::BadRequest;
+                return res;
+            }
+
             res.request.headers.set(name, std::string(val));
         }
     }

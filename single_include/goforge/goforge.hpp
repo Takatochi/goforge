@@ -1079,12 +1079,12 @@ public:
         p.total = data_.size();
         p.page = page;
         p.page_size = page_size;
-        p.total_pages = (p.total == 0) ? 0 : ((p.total + page_size - 1) / page_size);
+        p.total_pages = (p.total == 0) ? 0 : (1 + (p.total - 1) / page_size);
         p.has_prev = page > 1 && p.total > 0;
         p.has_next = page < p.total_pages;
 
-        const std::size_t offset = (page - 1) * page_size;
-        if (offset < data_.size()) {
+        if (p.total > 0 && (page - 1) <= (p.total - 1) / page_size) {
+            const std::size_t offset = (page - 1) * page_size;
             const std::size_t cnt = std::min(page_size, data_.size() - offset);
             p.items.assign(
                 data_.begin() + static_cast<std::ptrdiff_t>(offset),
@@ -1718,6 +1718,9 @@ class ServiceProvider {
         : state_(std::move(state)) {}
 
     std::shared_ptr<void> resolve_erased(std::type_index key, std::string_view requested_name, ServiceScope* scope) {
+        if (!state_) {
+            throw ServiceNotFoundError("Service not registered: " + std::string(requested_name));
+        }
         auto it = state_->descriptors.find(key);
         if (it == state_->descriptors.end()) {
             throw ServiceNotFoundError("Service not registered: " + std::string(requested_name));
@@ -1762,8 +1765,25 @@ class ServiceProvider {
         return slot->instance;
     }
 
+    std::shared_ptr<void> resolve_ref_erased(std::type_index key, std::string_view requested_name, ServiceScope* scope) {
+        if (!state_) {
+            throw ServiceNotFoundError("Service not registered: " + std::string(requested_name));
+        }
+        auto it = state_->descriptors.find(key);
+        if (it == state_->descriptors.end()) {
+            throw ServiceNotFoundError("Service not registered: " + std::string(requested_name));
+        }
+        if (it->second.lifetime == Lifetime::Transient) {
+            throw DiError(
+                "Cannot resolve Transient service '" + it->second.name +
+                "' by reference (would create a dangling reference). Use resolve_ptr<T>() instead."
+            );
+        }
+        return resolve_erased(key, requested_name, scope);
+    }
+
     template <typename Param>
-    decltype(auto) resolve_param(ServiceScope* scope) {
+    decltype(auto) resolve_param(ServiceScope* scope, std::vector<std::shared_ptr<void>>& pins) {
         using Clean = std::remove_cvref_t<Param>;
         if constexpr (std::is_same_v<Clean, ServiceProvider>) {
             return static_cast<ServiceProvider&>(*this);
@@ -1784,10 +1804,11 @@ class ServiceProvider {
                 std::is_reference_v<Param> || std::is_copy_constructible_v<Clean>,
                 "Injected non-reference parameter must be copy-constructible, or take T& / const T& / std::shared_ptr<T>."
             );
-            auto ptr = std::static_pointer_cast<Clean>(
-                resolve_erased(std::type_index(typeid(Clean)), detail::type_name<Clean>(), scope)
-            );
+            auto raw = resolve_erased(std::type_index(typeid(Clean)), detail::type_name<Clean>(), scope);
+            auto ptr = std::static_pointer_cast<Clean>(raw);
             if constexpr (std::is_reference_v<Param>) {
+                // Keep Transient instances alive for the full duration of the invoke() call
+                pins.push_back(std::move(raw));
                 return static_cast<Param>(*ptr);
             } else {
                 return *ptr;
@@ -1798,9 +1819,10 @@ class ServiceProvider {
     template <typename Fn, typename ArgsTuple, std::size_t... Is>
     decltype(auto) invoke_impl(Fn&& fn, ServiceScope* scope, std::index_sequence<Is...>) {
         (void)scope;
+        std::vector<std::shared_ptr<void>> pins;
         return std::invoke(
             std::forward<Fn>(fn),
-            resolve_param<std::tuple_element_t<Is, ArgsTuple>>(scope)...
+            resolve_param<std::tuple_element_t<Is, ArgsTuple>>(scope, pins)...
         );
     }
 
@@ -1823,10 +1845,13 @@ public:
         );
     }
 
-    /// Resolves service `T` as a reference `T&`.
+    /// Resolves service `T` as a reference `T&` (Singletons and Scoped only; throws `DiError` for Transient).
     template <typename T>
     T& resolve() {
-        return *resolve_ptr<std::remove_cvref_t<T>>();
+        using RawT = std::remove_cvref_t<T>;
+        return *std::static_pointer_cast<RawT>(
+            resolve_ref_erased(std::type_index(typeid(RawT)), detail::type_name<RawT>(), nullptr)
+        );
     }
 
     /// Creates a new `ServiceScope` for per-request / per-job Scoped services.
@@ -1862,7 +1887,10 @@ inline std::shared_ptr<std::remove_cv_t<T>> ServiceScope::resolve_ptr() {
 
 template <typename T>
 inline T& ServiceScope::resolve() {
-    return *resolve_ptr<std::remove_cvref_t<T>>();
+    using RawT = std::remove_cvref_t<T>;
+    return *std::static_pointer_cast<RawT>(
+        root_->resolve_ref_erased(std::type_index(typeid(RawT)), detail::type_name<RawT>(), this)
+    );
 }
 
 template <typename Fn>
@@ -2633,19 +2661,26 @@ public:
      */
     void run_until_signal() {
         signal_flag().store(false, std::memory_order_release);
-        std::signal(SIGINT, &App::on_os_signal);
-        std::signal(SIGTERM, &App::on_os_signal);
+        auto prev_sigint = std::signal(SIGINT, &App::on_os_signal);
+        auto prev_sigterm = std::signal(SIGTERM, &App::on_os_signal);
+        GORUN_DEFER {
+            std::signal(SIGINT, prev_sigint);
+            std::signal(SIGTERM, prev_sigterm);
+        };
 
         start();
 
-        // Lightweight signal-polling green routine (does not block any OS worker thread)
-        gorun::go([this]() {
-            while (!app_ctx_.is_canceled() && !stopped_.load(std::memory_order_acquire)) {
+        // Tracked signal-polling green routine (awaited cleanly by bg_wg_.wait() in stop())
+        spawn_background([this](gorun::Context ctx) {
+            while (!ctx.is_canceled() && !stopped_.load(std::memory_order_acquire)) {
                 if (signal_flag().load(std::memory_order_acquire)) {
                     request_shutdown();
                     return;
                 }
-                gorun::sleep_for(std::chrono::milliseconds(25));
+                gorun::select(
+                    gorun::on_timeout(std::chrono::milliseconds(25), []() {}),
+                    ctx.on_done([]() {})
+                );
             }
         });
 
@@ -2655,6 +2690,8 @@ public:
 
 private:
     static std::atomic<bool>& signal_flag() noexcept {
+        static_assert(std::atomic<bool>::is_always_lock_free,
+                      "std::atomic<bool> must be lock-free for signal safety.");
         static std::atomic<bool> flag{false};
         return flag;
     }
@@ -3103,6 +3140,7 @@ inline ParseHeaderResult parse_http_headers(
     }
 
     // 2. Parse header lines
+    bool seen_content_length = false;
     if (first_crlf != std::string_view::npos) {
         std::size_t pos = first_crlf + 2;
         while (pos < head.size()) {
@@ -3119,7 +3157,28 @@ inline ParseHeaderResult parse_http_headers(
                 return res;
             }
             std::string_view name = line.substr(0, colon);
+            // RFC 9112 §5.1: no whitespace is allowed in header field-name (including before ':')
+            if (name.find_first_of(" \t\r\n") != std::string_view::npos) {
+                res.status = ParseStatus::BadRequest;
+                return res;
+            }
             std::string_view val = detail::trim_ows(line.substr(colon + 1));
+
+            std::string lower_name = detail::to_lower_ascii(name);
+            if (lower_name == "content-length") {
+                if (seen_content_length) {
+                    // RFC 9112 §6.3: reject duplicate Content-Length to prevent request smuggling
+                    res.status = ParseStatus::BadRequest;
+                    return res;
+                }
+                seen_content_length = true;
+            } else if (lower_name == "transfer-encoding") {
+                // Chunked / non-identity Transfer-Encoding is not supported; reject cleanly
+                // so the keep-alive stream cannot be desynchronized.
+                res.status = ParseStatus::BadRequest;
+                return res;
+            }
+
             res.request.headers.set(name, std::string(val));
         }
     }
@@ -3247,14 +3306,22 @@ template <typename T>
 std::optional<T> parse_number(std::string_view sv) noexcept {
   if (sv.empty())
     return std::nullopt;
-  T value{};
-  const char *first = sv.data();
-  const char *last = first + sv.size();
-  auto [ptr, ec] = std::from_chars(first, last, value);
-  if (ec != std::errc{} || ptr != last) {
+  if constexpr (std::is_same_v<T, bool>) {
+    if (sv == "true" || sv == "1" || sv == "yes")
+      return true;
+    if (sv == "false" || sv == "0" || sv == "no")
+      return false;
     return std::nullopt;
+  } else {
+    T value{};
+    const char *first = sv.data();
+    const char *last = first + sv.size();
+    auto [ptr, ec] = std::from_chars(first, last, value);
+    if (ec != std::errc{} || ptr != last) {
+      return std::nullopt;
+    }
+    return value;
   }
-  return value;
 }
 
 } // namespace detail
@@ -3603,50 +3670,50 @@ public:
         fn(*this);
       }
     }
-}
+  }
 
-    void abort() noexcept {
-  aborted_ = true;
-  const std::size_t g_sz = global_handlers_ ? global_handlers_->size() : 0;
-  const std::size_t r_sz = route_handlers_ ? route_handlers_->size() : 0;
-  handler_index_ = g_sz + r_sz;
-}
+  void abort() noexcept {
+    aborted_ = true;
+    const std::size_t g_sz = global_handlers_ ? global_handlers_->size() : 0;
+    const std::size_t r_sz = route_handlers_ ? route_handlers_->size() : 0;
+    handler_index_ = g_sz + r_sz;
+  }
 
-void abort_with_text(int code, std::string msg) {
-  text(code, std::move(msg));
-  abort();
-}
+  void abort_with_text(int code, std::string msg) {
+    text(code, std::move(msg));
+    abort();
+  }
 
-void abort_with_json(int code, std::string raw_json_body) {
-  json_raw(code, std::move(raw_json_body));
-  abort();
-}
+  void abort_with_json(int code, std::string raw_json_body) {
+    json_raw(code, std::move(raw_json_body));
+    abort();
+  }
 
-void abort_with_json(int code, const char *raw_json_body) {
-  json_raw(code, std::string(raw_json_body ? raw_json_body : ""));
-  abort();
-}
+  void abort_with_json(int code, const char *raw_json_body) {
+    json_raw(code, std::string(raw_json_body ? raw_json_body : ""));
+    abort();
+  }
 
-void abort_with_json(int code, const Json &value) {
-  json(code, value);
-  abort();
-}
+  void abort_with_json(int code, const Json &value) {
+    json(code, value);
+    abort();
+  }
 
-template <typename T>
-  requires(!std::convertible_to<T, std::string_view> &&
-           !std::same_as<std::decay_t<T>, Json>)
-void abort_with_json(int code, const T &dto) {
-  json(code, dto);
-  abort();
-}
+  template <typename T>
+    requires(!std::convertible_to<T, std::string_view> &&
+             !std::same_as<std::decay_t<T>, Json>)
+  void abort_with_json(int code, const T &dto) {
+    json(code, dto);
+    abort();
+  }
 
-void abort_with_error(int code, std::string_view error_code,
-                      std::string_view message = "") {
-  error(code, error_code, message);
-  abort();
-}
+  void abort_with_error(int code, std::string_view error_code,
+                        std::string_view message = "") {
+    error(code, error_code, message);
+    abort();
+  }
 
-[[nodiscard]] bool is_aborted() const noexcept { return aborted_; }
+  [[nodiscard]] bool is_aborted() const noexcept { return aborted_; }
 };
 
 } // namespace goforge::web
@@ -3995,9 +4062,10 @@ void write_handler_result(HttpContext& ctx, R&& res) {
         }
     } else if constexpr (std::is_same_v<CleanR, Json>) {
         ctx.json(200, res);
+    } else if constexpr (std::is_same_v<CleanR, const char*>) {
+        ctx.text(200, res ? std::string(res) : std::string{});
     } else if constexpr (std::is_same_v<CleanR, std::string> ||
-                         std::is_same_v<CleanR, std::string_view> ||
-                         std::is_same_v<CleanR, const char*>) {
+                         std::is_same_v<CleanR, std::string_view>) {
         ctx.text(200, std::string(res));
     } else {
         ctx.json(200, res);
@@ -4136,7 +4204,9 @@ void invoke_adapted_handler(HttpContext& ctx, Invoker&& invoker, std::index_sequ
             return;
         }
 
-        // 2. Materialize each argument (extracted HTTP value, HttpContext&, or DI service)
+        // 2. Materialize each argument (extracted HTTP value, HttpContext&, or DI service).
+        //    Pin Transient DI instances for the entire duration of the handler call.
+        std::vector<std::shared_ptr<void>> di_pins;
         auto get_arg = [&]<std::size_t I>() -> decltype(auto) {
             using Param = std::tuple_element_t<I, ArgsTuple>;
             using Clean = std::remove_cvref_t<Param>;
@@ -4153,9 +4223,12 @@ void invoke_adapted_handler(HttpContext& ctx, Invoker&& invoker, std::index_sequ
                 using RawT = std::remove_cv_t<Elem>;
                 return std::static_pointer_cast<Elem>(ctx.resolve_ptr<RawT>());
             } else if constexpr (std::is_reference_v<Param>) {
-                return static_cast<Param>(ctx.resolve<Clean>());
+                auto ptr = ctx.resolve_ptr<Clean>();
+                di_pins.push_back(ptr);
+                return static_cast<Param>(*ptr);
             } else {
-                return ctx.resolve<Clean>();
+                auto ptr = ctx.resolve_ptr<Clean>();
+                return *ptr;
             }
         };
 
@@ -4192,7 +4265,8 @@ HandlerFunc adapt_handler(Fn&& fn) {
         using ControllerT = typename Traits::class_type;
         using ArgsTuple = typename Traits::args_tuple;
         return [method = fn](HttpContext& ctx) {
-            auto& controller = ctx.resolve<ControllerT>();
+            auto controller_ptr = ctx.resolve_ptr<ControllerT>();
+            auto& controller = *controller_ptr;
             auto caller = [&](auto&&... args) -> decltype(auto) {
                 return (controller.*method)(std::forward<decltype(args)>(args)...);
             };
@@ -6156,10 +6230,16 @@ constexpr bool is_sql_scalar_v = []() {
 }();
 
 inline std::string quote_ident(std::string_view name, SqlDialect dialect) {
-    if (dialect == SqlDialect::MySQL) {
-        return "`" + std::string(name) + "`";
+    const char q = (dialect == SqlDialect::MySQL) ? '`' : '"';
+    std::string out;
+    out.reserve(name.size() + 2);
+    out.push_back(q);
+    for (char c : name) {
+        if (c == q) out.push_back(q);
+        out.push_back(c);
     }
-    return "\"" + std::string(name) + "\"";
+    out.push_back(q);
+    return out;
 }
 
 inline std::string placeholder(std::size_t one_based_index, SqlDialect dialect) {
@@ -6506,8 +6586,13 @@ struct SqlCompiler {
             }()), ...);
         }, query::EntityMeta<T>::fields());
 
-        q.sql = "INSERT INTO " + detail::quote_ident(query::EntityMeta<T>::table_name, dialect) +
-                " (" + cols + ") VALUES (" + vals + ")";
+        if (cols.empty()) {
+            q.sql = "INSERT INTO " + detail::quote_ident(query::EntityMeta<T>::table_name, dialect) +
+                    (dialect == SqlDialect::MySQL ? " () VALUES ()" : " DEFAULT VALUES");
+        } else {
+            q.sql = "INSERT INTO " + detail::quote_ident(query::EntityMeta<T>::table_name, dialect) +
+                    " (" + cols + ") VALUES (" + vals + ")";
+        }
         if (dialect == SqlDialect::Postgres) {
             q.sql += " RETURNING " + detail::quote_ident("id", dialect);
         }
@@ -6536,6 +6621,13 @@ struct SqlCompiler {
                 }
             }()), ...);
         }, query::EntityMeta<T>::fields());
+
+        if (sets.empty()) {
+            throw std::invalid_argument(
+                "Cannot build UPDATE SQL for model '" + std::string(query::EntityMeta<T>::table_name) +
+                "' with no updatable non-id columns."
+            );
+        }
 
         q.params.emplace_back(get_entity_id(entity));
         q.sql = "UPDATE " + detail::quote_ident(query::EntityMeta<T>::table_name, dialect) +
@@ -7134,7 +7226,13 @@ inline CompiledQuery DbSet<T>::to_sql() const {
     if (limit_.has_value()) {
         q.sql += " LIMIT " + std::to_string(*limit_);
     } else if (offset_.has_value()) {
-        q.sql += (d == SqlDialect::SQLite) ? " LIMIT -1" : " LIMIT ALL";
+        if (d == SqlDialect::SQLite) {
+            q.sql += " LIMIT -1";
+        } else if (d == SqlDialect::MySQL) {
+            q.sql += " LIMIT 18446744073709551615";
+        } else {
+            q.sql += " LIMIT ALL";
+        }
     }
     if (offset_.has_value()) {
         q.sql += " OFFSET " + std::to_string(*offset_);
@@ -7208,12 +7306,12 @@ inline query::Page<T> DbSet<T>::paginate(std::size_t page, std::size_t page_size
     p.total = count();
     p.page = page;
     p.page_size = page_size;
-    p.total_pages = (p.total == 0) ? 0 : ((p.total + page_size - 1) / page_size);
+    p.total_pages = (p.total == 0) ? 0 : (1 + (p.total - 1) / page_size);
     p.has_prev = page > 1 && p.total > 0;
     p.has_next = page < p.total_pages;
 
-    const std::size_t off = (page - 1) * page_size;
-    if (off < p.total) {
+    if (p.total > 0 && (page - 1) <= (p.total - 1) / page_size) {
+        const std::size_t off = (page - 1) * page_size;
         p.items = skip(off).take(page_size).to_vec();
     }
     return p;

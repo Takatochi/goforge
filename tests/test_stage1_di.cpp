@@ -519,6 +519,78 @@ void test_10_concurrent_request_scopes_stress() {
     std::cout << "PASSED\n";
 }
 
+struct TrackedTransient {
+    static inline std::atomic<int> live{0};
+    int value{123};
+    TrackedTransient() { live.fetch_add(1, std::memory_order_relaxed); }
+    ~TrackedTransient() { live.fetch_sub(1, std::memory_order_relaxed); }
+};
+
+// Test 11: Regression tests (Transient reference safety, empty ServiceProvider, run_until_signal teardown)
+void test_11_di_and_app_safety_regressions() {
+    std::cout << "[TEST 11] DI Transient safety, empty ServiceProvider & run_until_signal teardown... ";
+
+    TrackedTransient::live.store(0);
+
+    // 11.1 Default-constructed ServiceProvider throws ServiceNotFoundError (no null deref)
+    {
+        goforge::ServiceProvider empty_sp;
+        bool caught = false;
+        try {
+            (void)empty_sp.resolve_ptr<Config>();
+        } catch (const goforge::ServiceNotFoundError&) {
+            caught = true;
+        }
+        GOFORGE_ASSERT(caught);
+    }
+
+    // 11.2 Resolving Transient by standalone reference throws DiError; invoke() pins it safely
+    {
+        goforge::ServiceCollection sc;
+        sc.add_transient<TrackedTransient>();
+        auto sp = sc.build();
+
+        bool threw_root = false;
+        try {
+            (void)sp.resolve<TrackedTransient>();
+        } catch (const goforge::DiError&) {
+            threw_root = true;
+        }
+        GOFORGE_ASSERT(threw_root);
+
+        auto scope = sp.create_scope();
+        bool threw_scope = false;
+        try {
+            (void)scope.resolve<TrackedTransient>();
+        } catch (const goforge::DiError&) {
+            threw_scope = true;
+        }
+        GOFORGE_ASSERT(threw_scope);
+
+        int observed_live = 0;
+        int val = sp.invoke([&](TrackedTransient& t) {
+            observed_live = TrackedTransient::live.load(std::memory_order_relaxed);
+            return t.value;
+        });
+        GOFORGE_ASSERT(val == 123);
+        GOFORGE_ASSERT(observed_live == 1);
+        GOFORGE_ASSERT(TrackedTransient::live.load(std::memory_order_relaxed) == 0);
+    }
+
+    // 11.3 App::run_until_signal() tracks signal-polling routine and shuts down cleanly without UAF
+    {
+        auto app = goforge::AppBuilder{}.build();
+        gorun::go([&]() {
+            gorun::sleep_for(10ms);
+            app->request_shutdown();
+        });
+        app->run_until_signal();
+    } // app destroyed immediately after run_until_signal() returns
+
+    gorun::sleep_for(35ms);
+    std::cout << "PASSED\n";
+}
+
 } // namespace
 
 int main() {
@@ -537,9 +609,10 @@ int main() {
     test_08_blocking_pool_offload_and_exceptions();
     test_09_app_builder_background_and_graceful_shutdown();
     test_10_concurrent_request_scopes_stress();
+    test_11_di_and_app_safety_regressions();
 
     std::cout << "======================================================================\n";
-    std::cout << "  ALL 10 STAGE 1 TESTS PASSED SUCCESSFULLY!\n";
+    std::cout << "  ALL 11 STAGE 1 TESTS PASSED SUCCESSFULLY!\n";
     std::cout << "======================================================================\n";
     return 0;
 }
