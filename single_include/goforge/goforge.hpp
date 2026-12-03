@@ -1,8 +1,9 @@
 #pragma once
 // =====================================================================================
-//  goforge — single-header core distribution (GENERATED FILE, DO NOT EDIT)
-//  Fx-Style DI, Lifecycle, BlockingPool, Gin-Style Router, HttpContext, Middleware &
-//  Production Observability for C++20/23 on top of gorun.
+//  goforge — single-header distribution (GENERATED FILE, DO NOT EDIT)
+//  Single-Binary, Fiber-Native C++20/23 Full-Stack Web Framework on gorun:
+//  Forge Wire (DI), Forge Config, Forge Router, Forge Query & Data (SQL AST ORM),
+//  Forge Templates (.forge.html), Forge Pulse (Reactive UI) & Observability.
 //
 //  Source:  https://github.com/Takatochi/goforge
 //  Author:  Artur Havor
@@ -25,7 +26,7 @@
  *        validation primitives powered by `nlohmann/json`.
  *
  * Provides:
- * - `goforge::Json` (alias for `nlohmann::json`) and `goforge::H` (Gin-style object map builder)
+ * - `goforge::Json` (alias for `nlohmann::json`) and `goforge::H` (Forge Router object map builder)
  * - Automatic `std::optional<T>` serialization/deserialization (`null` <-> `std::nullopt`)
  * - `GOFORGE_JSON_DTO(Type, fields...)` for strict DTOs (missing field -> 400 Bad Request)
  * - `GOFORGE_JSON_DTO_DEFAULT(Type, fields...)` for partial/PATCH DTOs using struct defaults
@@ -82,7 +83,7 @@ namespace goforge {
 /// Primary JSON value type (`nlohmann::json`).
 using Json = nlohmann::json;
 
-/// Gin-style shorthand for building inline JSON objects: `goforge::H{{"status", "ok"}, {"count", 42}}`.
+/// Forge Router shorthand for building inline JSON objects: `goforge::H{{"status", "ok"}, {"count", 42}}`.
 using H = nlohmann::json;
 
 /**
@@ -189,11 +190,646 @@ BindResult<T> parse_and_validate_json(std::string_view body) {
 
 } // namespace goforge
 // ---- end goforge/json.hpp ----
+// ---- begin goforge/config.hpp ----
+
+/**
+ * @file config.hpp
+ * @brief Forge Config — layered, typed configuration loader with Secret redaction,
+ *        JSON files, profile overrides, `.env` parsing, environment variable nesting,
+ *        CLI flag overrides, typed section binding, and fail-fast `.validate()` checks.
+ */
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <ostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+
+
+#if !defined(_WIN32)
+extern char** environ;
+#endif
+
+namespace goforge {
+
+/**
+ * @class ConfigError
+ * @brief Thrown when configuration loading, parsing, binding, or validation fails.
+ */
+class ConfigError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+/**
+ * @class Secret
+ * @brief Redacted secret string that never leaks into logs, `std::ostream`, or JSON serialization.
+ */
+class Secret {
+    std::string value_;
+
+public:
+    Secret() = default;
+    explicit Secret(std::string val) noexcept : value_(std::move(val)) {}
+
+    [[nodiscard]] const std::string& expose() const noexcept { return value_; }
+    [[nodiscard]] bool empty() const noexcept { return value_.empty(); }
+    [[nodiscard]] std::size_t size() const noexcept { return value_.size(); }
+    [[nodiscard]] std::string_view log_string() const noexcept { return "[REDACTED]"; }
+
+    bool operator==(const Secret& other) const noexcept { return value_ == other.value_; }
+    bool operator!=(const Secret& other) const noexcept { return value_ != other.value_; }
+};
+
+inline std::ostream& operator<<(std::ostream& os, const Secret&) {
+    return os << "[REDACTED]";
+}
+
+inline void to_json(Json& j, const Secret&) {
+    j = "[REDACTED]";
+}
+
+inline void from_json(const Json& j, Secret& s) {
+    if (j.is_null()) {
+        s = Secret{};
+    } else if (j.is_string()) {
+        s = Secret(j.get<std::string>());
+    } else {
+        s = Secret(j.dump());
+    }
+}
+
+namespace config_detail {
+
+inline std::string to_lower_ascii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (unsigned char c : sv) out.push_back(static_cast<char>(std::tolower(c)));
+    return out;
+}
+
+inline std::string_view trim_sv(std::string_view sv) noexcept {
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+    return sv;
+}
+
+inline std::vector<std::string> split_dot_path(std::string_view path) {
+    std::vector<std::string> parts;
+    std::size_t pos = 0;
+    while (pos < path.size()) {
+        auto dot = path.find('.', pos);
+        if (dot == std::string_view::npos) {
+            auto seg = trim_sv(path.substr(pos));
+            if (!seg.empty()) parts.emplace_back(seg);
+            break;
+        }
+        auto seg = trim_sv(path.substr(pos, dot - pos));
+        if (!seg.empty()) parts.emplace_back(seg);
+        pos = dot + 1;
+    }
+    return parts;
+}
+
+inline bool is_sensitive_key(std::string_view key) {
+    std::string low = to_lower_ascii(key);
+    static constexpr std::string_view kPatterns[] = {
+        "secret", "password", "passwd", "token", "api_key", "apikey",
+        "private_key", "credential", "auth_key", "dsn"
+    };
+    for (auto pat : kPatterns) {
+        if (low.find(pat) != std::string::npos) return true;
+    }
+    return false;
+}
+
+inline void deep_merge(Json& dst, const Json& src) {
+    if (!src.is_object()) {
+        dst = src;
+        return;
+    }
+    if (!dst.is_object()) {
+        dst = Json::object();
+    }
+    for (auto it = src.begin(); it != src.end(); ++it) {
+        const auto& k = it.key();
+        if (it.value().is_object() && dst.contains(k) && dst[k].is_object()) {
+            deep_merge(dst[k], it.value());
+        } else {
+            dst[k] = it.value();
+        }
+    }
+}
+
+inline void set_by_path(Json& root, std::string_view dot_path, Json val) {
+    auto parts = split_dot_path(dot_path);
+    if (parts.empty()) return;
+    if (!root.is_object()) root = Json::object();
+    Json* cur = &root;
+    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
+        auto& next = (*cur)[parts[i]];
+        if (!next.is_object()) next = Json::object();
+        cur = &next;
+    }
+    (*cur)[parts.back()] = std::move(val);
+}
+
+inline const Json* find_by_path(const Json& root, std::string_view dot_path) noexcept {
+    if (dot_path.empty()) return &root;
+    const Json* cur = &root;
+    std::size_t pos = 0;
+    while (pos < dot_path.size()) {
+        if (!cur || !cur->is_object()) return nullptr;
+        auto dot = dot_path.find('.', pos);
+        std::string key = (dot == std::string_view::npos)
+            ? std::string(dot_path.substr(pos))
+            : std::string(dot_path.substr(pos, dot - pos));
+        auto it = cur->find(key);
+        if (it == cur->end()) return nullptr;
+        cur = &(*it);
+        if (dot == std::string_view::npos) break;
+        pos = dot + 1;
+    }
+    return cur;
+}
+
+inline Json coerce_scalar(std::string_view raw, bool quoted, std::string_view key_hint) {
+    if (quoted || is_sensitive_key(key_hint)) {
+        return Json(std::string(raw));
+    }
+    std::string low = to_lower_ascii(raw);
+    if (low == "true") return Json(true);
+    if (low == "false") return Json(false);
+    if (low == "null") return Json(nullptr);
+
+    if (!raw.empty()) {
+        std::int64_t iv = 0;
+        auto [iptr, iec] = std::from_chars(raw.data(), raw.data() + raw.size(), iv);
+        if (iec == std::errc{} && iptr == raw.data() + raw.size()) {
+            return Json(iv);
+        }
+        // Only try floating-point if it contains '.' or 'e'/'E'
+        if (raw.find('.') != std::string_view::npos || raw.find('e') != std::string_view::npos || raw.find('E') != std::string_view::npos) {
+            try {
+                std::size_t consumed = 0;
+                double dv = std::stod(std::string(raw), &consumed);
+                if (consumed == raw.size()) return Json(dv);
+            } catch (...) {
+            }
+        }
+    }
+    return Json(std::string(raw));
+}
+
+inline std::string env_key_to_dot_path(std::string_view raw_key) {
+    std::string out;
+    out.reserve(raw_key.size());
+    for (std::size_t i = 0; i < raw_key.size(); ++i) {
+        if (raw_key[i] == '_' && i + 1 < raw_key.size() && raw_key[i + 1] == '_') {
+            out.push_back('.');
+            ++i;
+        } else {
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw_key[i]))));
+        }
+    }
+    return out;
+}
+
+inline std::string interpolate_vars(std::string_view input,
+                                    const std::unordered_map<std::string, std::string>& local_vars) {
+    std::string out;
+    out.reserve(input.size());
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        if (input[i] == '$' && i + 1 < input.size() && input[i + 1] == '{') {
+            auto end = input.find('}', i + 2);
+            if (end != std::string_view::npos) {
+                std::string var_name(input.substr(i + 2, end - (i + 2)));
+                if (auto it = local_vars.find(var_name); it != local_vars.end()) {
+                    out += it->second;
+                } else if (const char* ev = std::getenv(var_name.c_str())) {
+                    out += ev;
+                }
+                i = end;
+                continue;
+            }
+        }
+        out.push_back(input[i]);
+    }
+    return out;
+}
+
+inline Json redact_tree(const Json& node) {
+    if (node.is_object()) {
+        Json out = Json::object();
+        for (auto it = node.begin(); it != node.end(); ++it) {
+            if (is_sensitive_key(it.key()) && !it.value().is_object()) {
+                out[it.key()] = "[REDACTED]";
+            } else {
+                out[it.key()] = redact_tree(it.value());
+            }
+        }
+        return out;
+    }
+    if (node.is_array()) {
+        Json arr = Json::array();
+        for (const auto& item : node) arr.push_back(redact_tree(item));
+        return arr;
+    }
+    return node;
+}
+
+inline std::string read_file_text(const std::filesystem::path& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) {
+        throw ConfigError("Failed to open config file: " + path.string());
+    }
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    return oss.str();
+}
+
+} // namespace config_detail
+
+class ConfigBuilder;
+
+/**
+ * @class Config
+ * @brief Immutable layered configuration snapshot supporting dot-path lookups,
+ *        typed section binding with automatic `.validate()`, and secret-safe dumps.
+ */
+class Config {
+    Json root_{Json::object()};
+    std::string profile_{"development"};
+
+public:
+    Config() = default;
+    Config(Json root, std::string profile)
+        : root_(root.is_object() ? std::move(root) : Json::object()),
+          profile_(std::move(profile)) {}
+
+    [[nodiscard]] static ConfigBuilder builder();
+    [[nodiscard]] static Config from_env(std::string prefix = "APP_");
+
+    [[nodiscard]] const Json& raw() const noexcept { return root_; }
+    [[nodiscard]] const std::string& profile() const noexcept { return profile_; }
+    [[nodiscard]] bool is_production() const noexcept {
+        auto low = config_detail::to_lower_ascii(profile_);
+        return low == "production" || low == "prod";
+    }
+    [[nodiscard]] bool is_development() const noexcept {
+        auto low = config_detail::to_lower_ascii(profile_);
+        return low == "development" || low == "dev";
+    }
+
+    [[nodiscard]] bool has(std::string_view dot_path) const noexcept {
+        return config_detail::find_by_path(root_, dot_path) != nullptr;
+    }
+
+    [[nodiscard]] std::optional<Json> get_json(std::string_view dot_path) const {
+        if (const Json* node = config_detail::find_by_path(root_, dot_path)) {
+            return std::optional<Json>(std::in_place, *node);
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::string get_string(std::string_view dot_path, std::string_view fallback = "") const {
+        const Json* node = config_detail::find_by_path(root_, dot_path);
+        if (!node || node->is_null()) return std::string(fallback);
+        if (node->is_string()) return node->get<std::string>();
+        if (node->is_boolean()) return node->get<bool>() ? "true" : "false";
+        if (node->is_number_integer()) return std::to_string(node->get<std::int64_t>());
+        if (node->is_number_unsigned()) return std::to_string(node->get<std::uint64_t>());
+        if (node->is_number_float()) return node->dump();
+        return node->dump();
+    }
+
+    [[nodiscard]] std::int64_t get_int(std::string_view dot_path, std::int64_t fallback = 0) const {
+        const Json* node = config_detail::find_by_path(root_, dot_path);
+        if (!node || node->is_null()) return fallback;
+        if (node->is_number_integer()) return node->get<std::int64_t>();
+        if (node->is_number_unsigned()) return static_cast<std::int64_t>(node->get<std::uint64_t>());
+        if (node->is_number_float()) return static_cast<std::int64_t>(node->get<double>());
+        if (node->is_string()) {
+            const auto s = node->get<std::string>();
+            std::int64_t v = fallback;
+            auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+            if (ec == std::errc{} && ptr == s.data() + s.size()) return v;
+        }
+        return fallback;
+    }
+
+    [[nodiscard]] double get_double(std::string_view dot_path, double fallback = 0.0) const {
+        const Json* node = config_detail::find_by_path(root_, dot_path);
+        if (!node || node->is_null()) return fallback;
+        if (node->is_number()) return node->get<double>();
+        if (node->is_string()) {
+            try { return std::stod(node->get<std::string>()); } catch (...) { return fallback; }
+        }
+        return fallback;
+    }
+
+    [[nodiscard]] bool get_bool(std::string_view dot_path, bool fallback = false) const {
+        const Json* node = config_detail::find_by_path(root_, dot_path);
+        if (!node || node->is_null()) return fallback;
+        if (node->is_boolean()) return node->get<bool>();
+        if (node->is_number_integer()) return node->get<std::int64_t>() != 0;
+        if (node->is_string()) {
+            auto low = config_detail::to_lower_ascii(node->get<std::string>());
+            if (low == "true" || low == "1" || low == "yes" || low == "on") return true;
+            if (low == "false" || low == "0" || low == "no" || low == "off") return false;
+        }
+        return fallback;
+    }
+
+    [[nodiscard]] Secret get_secret(std::string_view dot_path, std::string_view fallback = "") const {
+        return Secret(get_string(dot_path, fallback));
+    }
+
+    [[nodiscard]] Json section(std::string_view dot_path) const {
+        if (const Json* node = config_detail::find_by_path(root_, dot_path); node && node->is_object()) {
+            return *node;
+        }
+        return Json::object();
+    }
+
+    /**
+     * @brief Binds a typed struct `T` from `dot_path` (or root when empty) using `GOFORGE_JSON_DTO_DEFAULT`.
+     *        Automatically invokes `T::validate()` if `T` satisfies `ValidatableDto`.
+     */
+    template <typename T>
+    [[nodiscard]] T bind(std::string_view dot_path = "") const {
+        Json src = dot_path.empty() ? root_ : section(dot_path);
+        T value{};
+        try {
+            value = src.get<T>();
+        } catch (const std::exception& ex) {
+            throw ConfigError("Failed to bind config section '" + std::string(dot_path) + "': " + ex.what());
+        }
+        if constexpr (ValidatableDto<T>) {
+            if (auto err = value.validate(); err && !err->empty()) {
+                throw ConfigError("Config validation failed for '" + std::string(dot_path) + "': " + *err);
+            }
+        }
+        return value;
+    }
+
+    /// Binds section `T` (validating it immediately) and registers it as a Singleton instance in `AppBuilder` or `WebApp`.
+    template <typename T, typename Builder>
+    void register_section(Builder& builder, std::string_view dot_path = "") const {
+        builder.provide_instance(bind<T>(dot_path));
+    }
+
+    /// Returns a human-readable JSON dump with all sensitive keys automatically redacted.
+    [[nodiscard]] std::string dump_safe(int indent = 2) const {
+        return config_detail::redact_tree(root_).dump(indent);
+    }
+};
+
+/**
+ * @class ConfigBuilder
+ * @brief Fluent builder assembling layered configuration sources in strict precedence order.
+ */
+class ConfigBuilder {
+    Json merged_{Json::object()};
+    std::string profile_{"development"};
+    std::unordered_map<std::string, std::string> dotenv_vars_;
+
+    void apply_dotenv_text(std::string_view content) {
+        std::size_t pos = 0;
+        while (pos < content.size()) {
+            auto nl = content.find('\n', pos);
+            std::string_view line = (nl == std::string_view::npos)
+                ? content.substr(pos)
+                : content.substr(pos, nl - pos);
+            pos = (nl == std::string_view::npos) ? content.size() : nl + 1;
+
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            line = config_detail::trim_sv(line);
+            if (line.empty() || line.front() == '#') continue;
+
+            if (line.starts_with("export ") || line.starts_with("export\t")) {
+                line = config_detail::trim_sv(line.substr(6));
+            }
+            auto eq = line.find('=');
+            if (eq == std::string_view::npos) continue;
+
+            std::string raw_key(config_detail::trim_sv(line.substr(0, eq)));
+            std::string_view raw_val = config_detail::trim_sv(line.substr(eq + 1));
+            if (raw_key.empty()) continue;
+
+            bool quoted = false;
+            std::string val;
+            if (raw_val.size() >= 2 && raw_val.front() == '"' && raw_val.back() == '"') {
+                quoted = true;
+                std::string_view inner = raw_val.substr(1, raw_val.size() - 2);
+                for (std::size_t i = 0; i < inner.size(); ++i) {
+                    if (inner[i] == '\\' && i + 1 < inner.size()) {
+                        char n = inner[++i];
+                        if (n == 'n') val.push_back('\n');
+                        else if (n == 'r') val.push_back('\r');
+                        else if (n == 't') val.push_back('\t');
+                        else val.push_back(n);
+                    } else {
+                        val.push_back(inner[i]);
+                    }
+                }
+                val = config_detail::interpolate_vars(val, dotenv_vars_);
+            } else if (raw_val.size() >= 2 && raw_val.front() == '\'' && raw_val.back() == '\'') {
+                quoted = true;
+                val.assign(raw_val.substr(1, raw_val.size() - 2));
+            } else {
+                // Strip inline unquoted comment preceded by whitespace
+                for (std::size_t i = 1; i < raw_val.size(); ++i) {
+                    if (raw_val[i] == '#' && std::isspace(static_cast<unsigned char>(raw_val[i - 1]))) {
+                        raw_val = config_detail::trim_sv(raw_val.substr(0, i));
+                        break;
+                    }
+                }
+                val = config_detail::interpolate_vars(raw_val, dotenv_vars_);
+            }
+
+            dotenv_vars_[raw_key] = val;
+            std::string dot_path = config_detail::env_key_to_dot_path(raw_key);
+            config_detail::set_by_path(merged_, dot_path, config_detail::coerce_scalar(val, quoted, dot_path));
+        }
+    }
+
+public:
+    ConfigBuilder() = default;
+
+    ConfigBuilder& with_profile(std::string profile) {
+        if (!profile.empty()) profile_ = std::move(profile);
+        return *this;
+    }
+
+    ConfigBuilder& with_profile_env(std::string_view env_var = "APP_ENV",
+                                      std::string_view fallback = "development") {
+        std::string key(env_var);
+        if (const char* v = std::getenv(key.c_str()); v && *v) {
+            profile_ = v;
+        } else if (auto it = dotenv_vars_.find(key); it != dotenv_vars_.end() && !it->second.empty()) {
+            profile_ = it->second;
+        } else {
+            profile_ = std::string(fallback);
+        }
+        return *this;
+    }
+
+    ConfigBuilder& add_defaults(const Json& defaults) {
+        if (!defaults.is_object()) {
+            throw ConfigError("Config defaults must be a JSON object");
+        }
+        config_detail::deep_merge(merged_, defaults);
+        return *this;
+    }
+
+    ConfigBuilder& add_json_string(std::string_view json_text, std::string_view source_name = "json") {
+        try {
+            Json parsed = Json::parse(json_text.begin(), json_text.end());
+            if (!parsed.is_object()) {
+                throw ConfigError("Config source '" + std::string(source_name) + "' root must be a JSON object");
+            }
+            config_detail::deep_merge(merged_, parsed);
+        } catch (const ConfigError&) {
+            throw;
+        } catch (const std::exception& ex) {
+            throw ConfigError("Invalid JSON in '" + std::string(source_name) + "': " + ex.what());
+        }
+        return *this;
+    }
+
+    ConfigBuilder& add_json_file(const std::filesystem::path& path, bool optional = false) {
+        if (!std::filesystem::exists(path)) {
+            if (optional) return *this;
+            throw ConfigError("Required config file not found: " + path.string());
+        }
+        return add_json_string(config_detail::read_file_text(path), path.string());
+    }
+
+    /// Loads `<dir>/<base_name>.<profile>.json` if present (always optional).
+    ConfigBuilder& add_profile_json(const std::filesystem::path& dir, std::string_view base_name = "config") {
+        if (profile_.empty()) return *this;
+        auto p = dir / (std::string(base_name) + "." + profile_ + ".json");
+        return add_json_file(p, /*optional=*/true);
+    }
+
+    ConfigBuilder& add_dotenv_string(std::string_view content) {
+        apply_dotenv_text(content);
+        return *this;
+    }
+
+    ConfigBuilder& add_dotenv_file(const std::filesystem::path& path = ".env", bool optional = true) {
+        if (!std::filesystem::exists(path)) {
+            if (optional) return *this;
+            throw ConfigError("Required .env file not found: " + path.string());
+        }
+        apply_dotenv_text(config_detail::read_file_text(path));
+        return *this;
+    }
+
+    /**
+     * @brief Loads environment variables matching `prefix` (e.g. `APP_HTTP__PORT=9090` -> `http.port`).
+     *        Double underscores (`__`) create nested JSON objects.
+     */
+    ConfigBuilder& add_env(std::string prefix = "APP_") {
+#if defined(_WIN32)
+        char** envp = _environ;
+#else
+        char** envp = environ;
+#endif
+        if (!envp) return *this;
+        for (char** cur = envp; *cur != nullptr; ++cur) {
+            std::string_view entry(*cur);
+            auto eq = entry.find('=');
+            if (eq == std::string_view::npos) continue;
+            std::string_view key = entry.substr(0, eq);
+            std::string_view val = entry.substr(eq + 1);
+            if (!prefix.empty()) {
+                if (!key.starts_with(prefix)) continue;
+                key.remove_prefix(prefix.size());
+            }
+            if (key.empty()) continue;
+            std::string dot_path = config_detail::env_key_to_dot_path(key);
+            if (dot_path == "env" || dot_path == "profile") {
+                profile_ = std::string(val);
+            }
+            config_detail::set_by_path(merged_, dot_path, config_detail::coerce_scalar(val, false, dot_path));
+        }
+        return *this;
+    }
+
+    /**
+     * @brief Parses CLI flags: `--http.port=9090`, `--http.port 9090`, `--debug` (`true`), `--no-debug` (`false`).
+     */
+    ConfigBuilder& add_cli(int argc, const char* const* argv) {
+        for (int i = 1; i < argc; ++i) {
+            if (!argv[i]) continue;
+            std::string_view arg(argv[i]);
+            if (!arg.starts_with("--") || arg.size() <= 2) continue;
+            arg.remove_prefix(2);
+
+            auto eq = arg.find('=');
+            if (eq != std::string_view::npos) {
+                std::string key = config_detail::to_lower_ascii(arg.substr(0, eq));
+                std::string_view val = arg.substr(eq + 1);
+                if (key == "env" || key == "profile") profile_ = std::string(val);
+                config_detail::set_by_path(merged_, key, config_detail::coerce_scalar(val, false, key));
+            } else if (arg.starts_with("no-") && arg.size() > 3) {
+                std::string key = config_detail::to_lower_ascii(arg.substr(3));
+                config_detail::set_by_path(merged_, key, Json(false));
+            } else {
+                std::string key = config_detail::to_lower_ascii(arg);
+                if (i + 1 < argc && argv[i + 1] && !std::string_view(argv[i + 1]).starts_with("--")) {
+                    std::string_view val(argv[++i]);
+                    if (key == "env" || key == "profile") profile_ = std::string(val);
+                    config_detail::set_by_path(merged_, key, config_detail::coerce_scalar(val, false, key));
+                } else {
+                    config_detail::set_by_path(merged_, key, Json(true));
+                }
+            }
+        }
+        return *this;
+    }
+
+    ConfigBuilder& add_cli(int argc, char** argv) {
+        return add_cli(argc, const_cast<const char* const*>(argv));
+    }
+
+    ConfigBuilder& set(std::string_view dot_path, Json value) {
+        config_detail::set_by_path(merged_, dot_path, std::move(value));
+        return *this;
+    }
+
+    [[nodiscard]] Config build() const {
+        return Config(merged_, profile_);
+    }
+};
+
+inline ConfigBuilder Config::builder() {
+    return ConfigBuilder{};
+}
+
+inline Config Config::from_env(std::string prefix) {
+    return ConfigBuilder{}.with_profile_env().add_env(std::move(prefix)).build();
+}
+
+} // namespace goforge
+// ---- end goforge/config.hpp ----
 // ---- begin goforge/query.hpp ----
 
 /**
  * @file query.hpp
- * @brief Fluent C# / EF-style Query Engine (`goforge::query`) with Compile-Time Expression Trees (AST),
+ * @brief Fluent C# / Forge Data Query Engine (`goforge::query`) with Compile-Time Expression Trees (AST),
  *        member-pointer selectors, `it` placeholder expressions, opt-in short lambda macros (`GF_FN`),
  *        entity column reflection (`GOFORGE_MODEL`), and JSON-ready pagination (`Page<T>`).
  *
@@ -892,7 +1528,7 @@ class OrderedQuerySeq;
 
 /**
  * @class QuerySeq
- * @brief Fluent C# / EF-style in-memory query builder accepting compile-time AST expressions
+ * @brief Fluent C# / Forge Data in-memory query builder accepting compile-time AST expressions
  *        (`col(&User::age) >= 18`, `it > 10`), member pointers (`&User::name`), or callables (`GF_FN`).
  */
 template <typename T>
@@ -2175,7 +2811,7 @@ public:
 
 /**
  * @file lifecycle.hpp
- * @brief Uber Fx-style ordered application lifecycle (`Lifecycle`, `LifecycleHook`) with
+ * @brief Modular ordered application lifecycle (`Lifecycle`, `LifecycleHook`) with
  *        automatic rollback on startup failure and reverse-order graceful shutdown.
  */
 
@@ -2206,7 +2842,7 @@ struct LifecycleHook {
  * @class Lifecycle
  * @brief Manages ordered startup and reverse-order shutdown of application components.
  *
- * Mirrors Uber Fx's `fx.Lifecycle`:
+ * Ordered application lifecycle:
  * - Services can inject `goforge::Lifecycle&` in their constructors/factories and call `append(...)`.
  * - `start(ctx)` runs hooks `[0 .. N-1]`. If hook `k` throws, `on_stop` is automatically invoked in
  *   reverse order for hooks `[k-1 .. 0]` before rethrowing the original startup error.
@@ -2481,7 +3117,7 @@ public:
 
 /**
  * @file app.hpp
- * @brief Uber Fx-style `AppBuilder` and `App` orchestrating DI resolution, `Lifecycle` startup/shutdown,
+ * @brief Modular `AppBuilder` and `App` orchestrating DI resolution, `Lifecycle` startup/shutdown,
  *        tracked background `gorun` green routines, and `BlockingPool` integration.
  */
 
@@ -2703,7 +3339,7 @@ private:
 
 /**
  * @class AppBuilder
- * @brief Fluent Uber Fx-style builder for wiring DI providers, invoke callbacks, and lifecycle hooks.
+ * @brief Fluent Modular builder for wiring DI providers, invoke callbacks, and lifecycle hooks.
  */
 class AppBuilder {
     AppConfig config_{};
@@ -2834,6 +3470,7 @@ public:
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -2842,6 +3479,7 @@ public:
 #include <vector>
 
 
+#include "gorun/gorun.hpp"
 
 namespace goforge::http {
 
@@ -2966,14 +3604,74 @@ struct HttpRequest {
 };
 
 /**
+ * @class StreamWriter
+ * @brief Sink passed to streaming / Server-Sent Events (SSE) response callbacks.
+ */
+class StreamWriter {
+    std::function<bool(std::string_view)> sink_;
+
+public:
+    explicit StreamWriter(std::function<bool(std::string_view)> sink)
+        : sink_(std::move(sink)) {}
+
+    /// Writes raw bytes to the live HTTP stream. Returns `false` if client disconnected.
+    bool write(std::string_view bytes) {
+        return sink_ ? sink_(bytes) : false;
+    }
+
+    /// Formats and flushes an RFC 8895 Server-Sent Event frame (`id:`, `event:`, multi-line `data:`).
+    bool write_sse(std::string_view data,
+                   std::string_view event_name = "",
+                   std::string_view event_id = "") {
+        std::string frame;
+        frame.reserve(data.size() + event_name.size() + event_id.size() + 32);
+        if (!event_id.empty()) {
+            frame += "id: ";
+            frame += event_id;
+            frame += '\n';
+        }
+        if (!event_name.empty()) {
+            frame += "event: ";
+            frame += event_name;
+            frame += '\n';
+        }
+        std::size_t pos = 0;
+        do {
+            auto nl = data.find('\n', pos);
+            std::string_view line = (nl == std::string_view::npos) ? data.substr(pos) : data.substr(pos, nl - pos);
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            frame += "data: ";
+            frame += line;
+            frame += '\n';
+            if (nl == std::string_view::npos) break;
+            pos = nl + 1;
+        } while (pos <= data.size());
+        frame += '\n';
+        return write(frame);
+    }
+
+    /// Sends an SSE comment heartbeat (`: ping\n\n`) to keep proxies alive.
+    bool write_sse_comment(std::string_view comment = "ping") {
+        std::string frame = ": ";
+        frame += comment;
+        frame += "\n\n";
+        return write(frame);
+    }
+};
+
+using StreamCallback = std::function<void(StreamWriter&, gorun::Context)>;
+
+/**
  * @struct HttpResponse
- * @brief HTTP/1.1 response message with wire serializer and convenience factories.
+ * @brief HTTP/1.1 response message with wire serializer, streaming/SSE callback, and convenience factories.
  */
 struct HttpResponse {
     int status{200};
     std::string status_text;
     HeaderMap headers;
+    std::vector<std::string> set_cookies;
     std::string body;
+    StreamCallback stream_fn{};
 
     static HttpResponse text(int code, std::string content) {
         HttpResponse r;
@@ -3044,6 +3742,12 @@ struct HttpResponse {
             out += "\r\n";
         });
 
+        for (const auto& cookie_val : set_cookies) {
+            out += "Set-Cookie: ";
+            out += cookie_val;
+            out += "\r\n";
+        }
+
         if (!has_server) {
             out += "Server: goforge\r\n";
         }
@@ -3057,6 +3761,55 @@ struct HttpResponse {
         }
         out += "\r\n";
         out += body;
+        return out;
+    }
+
+    /// Serializes only the HTTP/1.1 status line and headers for streaming / SSE responses (no Content-Length).
+    [[nodiscard]] std::string serialize_headers_only() const {
+        std::string_view reason = status_text.empty()
+            ? detail::default_reason_phrase(status)
+            : std::string_view(status_text);
+
+        std::string out;
+        out.reserve(256);
+        out += "HTTP/1.1 ";
+        out += std::to_string(status);
+        out += ' ';
+        out += reason;
+        out += "\r\n";
+
+        bool has_connection = false;
+        bool has_server = false;
+        headers.for_each([&](const std::string& k, const std::string& v) {
+            std::string lower = detail::to_lower_ascii(k);
+            if (lower == "content-length") return;
+            if (lower == "connection") has_connection = true;
+            if (lower == "server") has_server = true;
+            out += k;
+            out += ": ";
+            out += v;
+            out += "\r\n";
+        });
+        for (const auto& cookie_val : set_cookies) {
+            out += "Set-Cookie: ";
+            out += cookie_val;
+            out += "\r\n";
+        }
+        if (!has_server) out += "Server: goforge\r\n";
+        if (!has_connection) out += "Connection: close\r\n";
+        out += "\r\n";
+        return out;
+    }
+
+    /// Executes `stream_fn` into an in-memory buffer (useful for zero-socket unit tests of SSE/streaming routes).
+    [[nodiscard]] std::string capture_stream(gorun::Context ctx = gorun::background()) const {
+        if (!stream_fn) return body;
+        std::string out;
+        StreamWriter writer([&out](std::string_view chunk) {
+            out.append(chunk);
+            return true;
+        });
+        stream_fn(writer, std::move(ctx));
         return out;
     }
 };
@@ -3206,14 +3959,364 @@ inline ParseHeaderResult parse_http_headers(
 
 } // namespace goforge::http
 // ---- end goforge/http/http_types.hpp ----
+// ---- begin goforge/web/cookies.hpp ----
+
+/**
+ * @file cookies.hpp
+ * @brief RFC 6265 HTTP Cookie parsing and `Set-Cookie` serialization helpers for `goforge::web`.
+ */
+
+#include <cctype>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+
+namespace goforge::web {
+
+enum class SameSite : std::uint8_t {
+    Lax,
+    Strict,
+    None
+};
+
+/**
+ * @struct Cookie
+ * @brief Structured HTTP response cookie serialized into a `Set-Cookie` header.
+ */
+struct Cookie {
+    std::string name{};
+    std::string value{};
+    std::string path{"/"};
+    std::string domain{};
+    std::optional<std::int64_t> max_age_seconds{std::nullopt};
+    bool http_only{true};
+    bool secure{false};
+    SameSite same_site{SameSite::Lax};
+
+    [[nodiscard]] std::string serialize() const {
+        std::string out;
+        out.reserve(name.size() + value.size() + 64);
+        out += name;
+        out += '=';
+        out += value;
+        if (!path.empty()) {
+            out += "; Path=";
+            out += path;
+        }
+        if (!domain.empty()) {
+            out += "; Domain=";
+            out += domain;
+        }
+        if (max_age_seconds.has_value()) {
+            out += "; Max-Age=";
+            out += std::to_string(*max_age_seconds);
+        }
+        if (http_only) {
+            out += "; HttpOnly";
+        }
+        if (secure || same_site == SameSite::None) {
+            out += "; Secure";
+        }
+        switch (same_site) {
+            case SameSite::Lax:    out += "; SameSite=Lax"; break;
+            case SameSite::Strict: out += "; SameSite=Strict"; break;
+            case SameSite::None:   out += "; SameSite=None"; break;
+        }
+        return out;
+    }
+};
+
+/**
+ * @brief Parses an inbound RFC 6265 `Cookie` request header (`a=1; b=2`) into a key/value map.
+ */
+[[nodiscard]] inline std::unordered_map<std::string, std::string> parse_cookie_header(std::string_view raw) {
+    std::unordered_map<std::string, std::string> out;
+    std::size_t pos = 0;
+    while (pos < raw.size()) {
+        auto semi = raw.find(';', pos);
+        std::string_view pair = (semi == std::string_view::npos)
+            ? raw.substr(pos)
+            : raw.substr(pos, semi - pos);
+        pos = (semi == std::string_view::npos) ? raw.size() : semi + 1;
+
+        auto eq = pair.find('=');
+        if (eq == std::string_view::npos) continue;
+        std::string_view k = pair.substr(0, eq);
+        std::string_view v = pair.substr(eq + 1);
+        while (!k.empty() && std::isspace(static_cast<unsigned char>(k.front()))) k.remove_prefix(1);
+        while (!k.empty() && std::isspace(static_cast<unsigned char>(k.back()))) k.remove_suffix(1);
+        while (!v.empty() && std::isspace(static_cast<unsigned char>(v.front()))) v.remove_prefix(1);
+        while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.remove_suffix(1);
+        if (v.size() >= 2 && v.front() == '"' && v.back() == '"') {
+            v = v.substr(1, v.size() - 2);
+        }
+        if (!k.empty()) {
+            out.insert_or_assign(std::string(k), std::string(v));
+        }
+    }
+    return out;
+}
+
+} // namespace goforge::web
+// ---- end goforge/web/cookies.hpp ----
+// ---- begin goforge/web/forms.hpp ----
+
+/**
+ * @file forms.hpp
+ * @brief RFC 7578 `multipart/form-data` (file uploads) and `application/x-www-form-urlencoded`
+ *        request body parsers for `goforge::web`.
+ */
+
+#include <cctype>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace goforge::web {
+
+/**
+ * @struct UploadedFile
+ * @brief Single uploaded file extracted from a `multipart/form-data` request.
+ */
+struct UploadedFile {
+    std::string field_name{};
+    std::string filename{};
+    std::string content_type{"application/octet-stream"};
+    std::string data{};
+};
+
+/**
+ * @struct MultipartForm
+ * @brief Parsed fields and uploaded files from a `multipart/form-data` request body.
+ */
+struct MultipartForm {
+    std::unordered_map<std::string, std::string> fields;
+    std::vector<UploadedFile> files;
+
+    [[nodiscard]] std::optional<std::string_view> field(std::string_view name) const {
+        auto it = fields.find(std::string(name));
+        if (it == fields.end()) return std::nullopt;
+        return std::string_view(it->second);
+    }
+
+    [[nodiscard]] std::string field_or(std::string_view name, std::string_view fallback = "") const {
+        auto v = field(name);
+        return v ? std::string(*v) : std::string(fallback);
+    }
+
+    [[nodiscard]] const UploadedFile* file(std::string_view field_name) const noexcept {
+        for (const auto& f : files) {
+            if (f.field_name == field_name) return &f;
+        }
+        return nullptr;
+    }
+};
+
+namespace form_detail {
+
+inline std::string_view trim_sv(std::string_view sv) noexcept {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) sv.remove_prefix(1);
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) sv.remove_suffix(1);
+    return sv;
+}
+
+inline std::string to_lower_ascii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (unsigned char c : sv) out.push_back(static_cast<char>(std::tolower(c)));
+    return out;
+}
+
+inline std::string url_decode_form(std::string_view sv) {
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string out;
+    out.reserve(sv.size());
+    for (std::size_t i = 0; i < sv.size(); ++i) {
+        if (sv[i] == '+') {
+            out.push_back(' ');
+        } else if (sv[i] == '%' && i + 2 < sv.size()) {
+            int hi = hex(sv[i + 1]), lo = hex(sv[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+            out.push_back(sv[i]);
+        } else {
+            out.push_back(sv[i]);
+        }
+    }
+    return out;
+}
+
+inline std::optional<std::string> extract_disposition_param(std::string_view disp, std::string_view param_name) {
+    std::string needle = std::string(param_name) + "=";
+    std::size_t pos = 0;
+    while (pos < disp.size()) {
+        auto idx = disp.find(needle, pos);
+        if (idx == std::string_view::npos) return std::nullopt;
+        if (idx > 0 && std::isalnum(static_cast<unsigned char>(disp[idx - 1]))) {
+            pos = idx + needle.size();
+            continue;
+        }
+        std::size_t vstart = idx + needle.size();
+        if (vstart >= disp.size()) return std::string{};
+        if (disp[vstart] == '"') {
+            auto end = disp.find('"', vstart + 1);
+            if (end == std::string_view::npos) return std::string(disp.substr(vstart + 1));
+            return std::string(disp.substr(vstart + 1, end - vstart - 1));
+        }
+        auto end = disp.find(';', vstart);
+        return std::string(trim_sv(end == std::string_view::npos ? disp.substr(vstart) : disp.substr(vstart, end - vstart)));
+    }
+    return std::nullopt;
+}
+
+} // namespace form_detail
+
+/**
+ * @brief Parses an `application/x-www-form-urlencoded` body (`a=1&b=hello+world`).
+ */
+[[nodiscard]] inline std::unordered_map<std::string, std::string> parse_urlencoded_form(std::string_view body) {
+    std::unordered_map<std::string, std::string> out;
+    std::size_t pos = 0;
+    while (pos < body.size()) {
+        auto amp = body.find('&', pos);
+        std::string_view pair = (amp == std::string_view::npos) ? body.substr(pos) : body.substr(pos, amp - pos);
+        pos = (amp == std::string_view::npos) ? body.size() : amp + 1;
+        if (pair.empty()) continue;
+        auto eq = pair.find('=');
+        if (eq == std::string_view::npos) {
+            out.insert_or_assign(form_detail::url_decode_form(pair), "");
+        } else {
+            out.insert_or_assign(
+                form_detail::url_decode_form(pair.substr(0, eq)),
+                form_detail::url_decode_form(pair.substr(eq + 1))
+            );
+        }
+    }
+    return out;
+}
+
+/**
+ * @brief Extracts the boundary token from `Content-Type: multipart/form-data; boundary=...`.
+ */
+[[nodiscard]] inline std::optional<std::string> extract_multipart_boundary(std::string_view content_type) {
+    auto low = form_detail::to_lower_ascii(content_type);
+    if (low.find("multipart/form-data") == std::string::npos) return std::nullopt;
+    auto bpos = low.find("boundary=");
+    if (bpos == std::string::npos) return std::nullopt;
+    std::string_view raw = form_detail::trim_sv(content_type.substr(bpos + 9));
+    if (!raw.empty() && raw.front() == '"') {
+        auto end = raw.find('"', 1);
+        if (end == std::string_view::npos) return std::nullopt;
+        raw = raw.substr(1, end - 1);
+    } else {
+        auto semi = raw.find(';');
+        if (semi != std::string_view::npos) raw = form_detail::trim_sv(raw.substr(0, semi));
+    }
+    if (raw.empty()) return std::nullopt;
+    return std::string(raw);
+}
+
+/**
+ * @brief Parses an RFC 7578 `multipart/form-data` payload into text fields and `UploadedFile`s.
+ */
+[[nodiscard]] inline std::optional<MultipartForm> parse_multipart_form(std::string_view content_type,
+                                                                       std::string_view body) {
+    auto boundary = extract_multipart_boundary(content_type);
+    if (!boundary) return std::nullopt;
+
+    const std::string delim = "--" + *boundary;
+    MultipartForm form;
+
+    std::size_t pos = body.find(delim);
+    if (pos == std::string_view::npos) return std::nullopt;
+
+    while (pos != std::string_view::npos) {
+        pos += delim.size();
+        if (pos + 2 <= body.size() && body.substr(pos, 2) == "--") {
+            break; // Closing boundary reached
+        }
+        if (pos + 2 <= body.size() && body.substr(pos, 2) == "\r\n") pos += 2;
+        else if (pos < body.size() && body[pos] == '\n') pos += 1;
+
+        const std::size_t next = body.find(delim, pos);
+        if (next == std::string_view::npos) break;
+
+        std::string_view part = body.substr(pos, next - pos);
+        if (part.ends_with("\r\n")) part.remove_suffix(2);
+        else if (part.ends_with("\n")) part.remove_suffix(1);
+
+        std::size_t hdr_end = part.find("\r\n\r\n");
+        std::size_t sep_len = 4;
+        if (hdr_end == std::string_view::npos) {
+            hdr_end = part.find("\n\n");
+            sep_len = 2;
+        }
+        if (hdr_end == std::string_view::npos) {
+            pos = next;
+            continue;
+        }
+
+        std::string_view hdr_block = part.substr(0, hdr_end);
+        std::string_view part_body = part.substr(hdr_end + sep_len);
+
+        std::string disp;
+        std::string part_ct{"application/octet-stream"};
+        std::size_t hpos = 0;
+        while (hpos < hdr_block.size()) {
+            auto nl = hdr_block.find('\n', hpos);
+            std::string_view hline = (nl == std::string_view::npos) ? hdr_block.substr(hpos) : hdr_block.substr(hpos, nl - hpos);
+            hpos = (nl == std::string_view::npos) ? hdr_block.size() : nl + 1;
+            if (!hline.empty() && hline.back() == '\r') hline.remove_suffix(1);
+            auto colon = hline.find(':');
+            if (colon == std::string_view::npos) continue;
+            auto hname = form_detail::to_lower_ascii(form_detail::trim_sv(hline.substr(0, colon)));
+            auto hval  = form_detail::trim_sv(hline.substr(colon + 1));
+            if (hname == "content-disposition") disp = std::string(hval);
+            else if (hname == "content-type")   part_ct = std::string(hval);
+        }
+
+        auto name = form_detail::extract_disposition_param(disp, "name");
+        auto filename = form_detail::extract_disposition_param(disp, "filename");
+        if (name) {
+            if (filename) {
+                form.files.push_back(UploadedFile{
+                    .field_name = *name,
+                    .filename = *filename,
+                    .content_type = part_ct,
+                    .data = std::string(part_body)
+                });
+            } else {
+                form.fields.insert_or_assign(*name, std::string(part_body));
+            }
+        }
+        pos = next;
+    }
+
+    return form;
+}
+
+} // namespace goforge::web
+// ---- end goforge/web/forms.hpp ----
 // ---- begin goforge/web/context.hpp ----
 
 /**
  * @file context.hpp
- * @brief Gin-style per-request `HttpContext` with path/query parameters, URL
+ * @brief Per-request `HttpContext` with path/query parameters, cookies, URL
  * decoding, typed key-value store, `gorun::Context` cancellation,
- * `ServiceScope` DI access, response builders, and middleware chain control
- * (`next()`, `abort()`).
+ * `ServiceScope` DI access, response builders, and onion middleware chain
+ * control (`next()`, `abort()`).
  */
 
 #include <any>
@@ -3233,13 +4336,15 @@ inline ParseHeaderResult parse_http_headers(
 
 
 
+
+
 #include "gorun/gorun.hpp"
 
 namespace goforge::web {
 
 class HttpContext;
 
-/// Middleware and route handler signature (mirrors `gin.HandlerFunc`).
+/// Middleware and route handler signature.
 using HandlerFunc = std::function<void(HttpContext &)>;
 
 namespace detail {
@@ -3356,6 +4461,8 @@ class HttpContext {
   std::unordered_map<std::string, std::string> params_;
   mutable bool query_parsed_{false};
   mutable std::unordered_map<std::string, std::string> query_params_;
+  mutable bool cookies_parsed_{false};
+  mutable std::unordered_map<std::string, std::string> cookies_;
   std::unordered_map<std::string, std::any> values_;
 
   const std::vector<HandlerFunc> *global_handlers_{nullptr};
@@ -3369,6 +4476,15 @@ class HttpContext {
     if (!query_parsed_) {
       query_params_ = detail::parse_query_string(req_->raw_query);
       query_parsed_ = true;
+    }
+  }
+
+  void ensure_cookies_parsed() const {
+    if (!cookies_parsed_) {
+      if (auto raw = req_->headers.get("Cookie")) {
+        cookies_ = parse_cookie_header(*raw);
+      }
+      cookies_parsed_ = true;
     }
   }
 
@@ -3459,7 +4575,48 @@ public:
     return detail::parse_number<T>(*v);
   }
 
-  // ---- Per-request typed key-value bag (Gin-style Set/Get) ----
+  // ---- Cookies (RFC 6265) ----
+  [[nodiscard]] std::optional<std::string_view>
+  cookie(std::string_view name) const {
+    ensure_cookies_parsed();
+    auto it = cookies_.find(std::string(name));
+    if (it == cookies_.end())
+      return std::nullopt;
+    return std::string_view(it->second);
+  }
+
+  [[nodiscard]] std::string cookie_or(std::string_view name,
+                                      std::string_view fallback = "") const {
+    auto v = cookie(name);
+    return v ? std::string(*v) : std::string(fallback);
+  }
+
+  HttpContext &set_cookie(const Cookie &c) {
+    resp_.set_cookies.push_back(c.serialize());
+    return *this;
+  }
+
+  HttpContext &clear_cookie(std::string name, std::string path = "/") {
+    Cookie c;
+    c.name = std::move(name);
+    c.value.clear();
+    c.path = std::move(path);
+    c.max_age_seconds = 0;
+    return set_cookie(c);
+  }
+
+  // ---- Forms (`application/x-www-form-urlencoded` & `multipart/form-data`) ----
+  [[nodiscard]] std::unordered_map<std::string, std::string> form_fields() const {
+    return parse_urlencoded_form(req_->body);
+  }
+
+  [[nodiscard]] std::optional<MultipartForm> multipart() const {
+    auto ct = req_->headers.get("Content-Type");
+    if (!ct) return std::nullopt;
+    return parse_multipart_form(*ct, req_->body);
+  }
+
+  // ---- Per-request typed key-value bag ----
   template <typename T> void set(std::string key, T &&value) {
     values_.insert_or_assign(std::move(key), std::forward<T>(value));
   }
@@ -3578,6 +4735,10 @@ public:
     data(code, "text/plain; charset=utf-8", std::move(body));
   }
 
+  void html(int code, std::string body) {
+    data(code, "text/html; charset=utf-8", std::move(body));
+  }
+
   /// Writes a pre-serialized raw JSON string response.
   void json_raw(int code, std::string raw_json_body) {
     resp_.status = code;
@@ -3620,6 +4781,26 @@ public:
   void no_content() {
     resp_.status = 204;
     resp_.body.clear();
+    written_ = true;
+  }
+
+  /// Initiates a streaming HTTP response driven cooperatively on this green routine.
+  void stream(int code, std::string_view content_type, http::StreamCallback fn) {
+    resp_.status = code;
+    resp_.body.clear();
+    resp_.headers.set("Content-Type", std::string(content_type));
+    resp_.stream_fn = std::move(fn);
+    written_ = true;
+  }
+
+  /// Initiates a Server-Sent Events (`text/event-stream`) live push response.
+  void sse(http::StreamCallback fn) {
+    resp_.status = 200;
+    resp_.body.clear();
+    resp_.headers.set("Content-Type", "text/event-stream; charset=utf-8");
+    resp_.headers.set("Cache-Control", "no-cache");
+    resp_.headers.set("X-Accel-Buffering", "no");
+    resp_.stream_fn = std::move(fn);
     written_ = true;
   }
 
@@ -4105,7 +5286,7 @@ using web::conflict;
 
 /**
  * @file router.hpp
- * @brief Gin-style segment radix/trie `Router` and `RouteGroup` supporting static paths,
+ * @brief Forge Router segment radix/trie `Router` and `RouteGroup` supporting static paths,
  *        named parameters (`:id`), catch-all wildcards (`*filepath`), nested middleware chains,
  *        `405 Method Not Allowed` with `Allow` header, and compile-time DI-injected handlers.
  */
@@ -4444,8 +5625,18 @@ public:
 };
 
 /**
+ * @struct RouteInfo
+ * @brief Registered route metadata exposed by `Router::routes()` for OpenAPI 3.1 generation & CLI inspection.
+ */
+struct RouteInfo {
+    std::string method;
+    std::string path;
+    std::vector<std::string> path_params;
+};
+
+/**
  * @class Router
- * @brief Gin-style HTTP router with segment trie matching, route groups, global/group middleware,
+ * @brief Forge Router HTTP router with segment trie matching, route groups, global/group middleware,
  *        automatic `404`/`405` handling, and per-request `ServiceScope` DI execution.
  */
 class Router {
@@ -4454,6 +5645,7 @@ class Router {
     std::unordered_map<std::string, std::unique_ptr<detail::TrieNode>> trees_;
     std::vector<HandlerFunc> global_middlewares_;
     HandlerFunc no_route_handler_;
+    std::vector<RouteInfo> routes_;
 
     void add_route(std::string_view method,
                    std::string_view full_path,
@@ -4466,6 +5658,7 @@ class Router {
 
         auto segs = detail::split_path_segments(full_path);
         detail::TrieNode* cur = root.get();
+        std::vector<std::string> captured_params;
 
         for (std::size_t i = 0; i < segs.size(); ++i) {
             std::string_view seg = segs[i];
@@ -4480,6 +5673,7 @@ class Router {
                 if (name.empty()) {
                     throw std::invalid_argument("Wildcard segment requires a name in route: " + std::string(full_path));
                 }
+                captured_params.push_back(name);
                 if (!cur->wildcard_child) {
                     cur->wildcard_name = std::move(name);
                     cur->wildcard_child = std::make_unique<detail::TrieNode>();
@@ -4492,6 +5686,7 @@ class Router {
                 if (name.empty()) {
                     throw std::invalid_argument("Parameter segment requires a name in route: " + std::string(full_path));
                 }
+                captured_params.push_back(name);
                 if (!cur->param_child) {
                     cur->param_name = std::move(name);
                     cur->param_child = std::make_unique<detail::TrieNode>();
@@ -4520,10 +5715,32 @@ class Router {
 
         cur->has_handler = true;
         cur->chain = std::move(chain);
+
+        std::string norm_path = detail::join_paths("", full_path);
+        bool updated = false;
+        for (auto& ri : routes_) {
+            if (ri.method == method && ri.path == norm_path) {
+                ri.path_params = captured_params;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            routes_.push_back(RouteInfo{
+                std::string(method),
+                std::move(norm_path),
+                std::move(captured_params)
+            });
+        }
     }
 
 public:
     Router() = default;
+
+    /// Returns all registered routes in registration order (used by OpenAPI 3.1 & diagnostics).
+    [[nodiscard]] const std::vector<RouteInfo>& routes() const noexcept {
+        return routes_;
+    }
 
     /// Appends a global middleware executed for every route (including 404/405).
     Router& use(HandlerFunc mw) {
@@ -4652,24 +5869,526 @@ inline RouteGroup& RouteGroup::handle(std::string_view method, std::string_view 
 
 } // namespace goforge::web
 // ---- end goforge/web/router.hpp ----
+// ---- begin goforge/web/openapi.hpp ----
+
+/**
+ * @file openapi.hpp
+ * @brief Zero-tool Auto OpenAPI 3.1.0 specification generator & built-in offline Forge API Explorer.
+ *
+ * Introspects registered `Router::routes()` and compile-time `GOFORGE_MODEL` / `GOFORGE_MODEL_TABLE`
+ * reflection metadata (`query::EntityMeta<T>`) to emit a standards-compliant OpenAPI 3.1 JSON document
+ * at `/openapi.json` and a zero-CDN interactive API Explorer at `/docs`.
+ */
+
+#include <algorithm>
+#include <cctype>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+
+
+
+
+namespace goforge::openapi {
+
+struct OpenApiInfo {
+    std::string title{"goforge API"};
+    std::string version{"1.0.0"};
+    std::string description{"Auto-generated OpenAPI 3.1.0 specification powered by goforge."};
+    std::string server_url{};
+};
+
+struct RouteDoc {
+    std::string summary{};
+    std::string description{};
+    std::string tag{};
+    std::string request_schema{};
+    std::string response_schema{};
+    int success_status{200};
+    bool bearer_auth{false};
+};
+
+namespace detail {
+
+template <typename T>
+struct IsOptional : std::false_type {};
+
+template <typename T>
+struct IsOptional<std::optional<T>> : std::true_type {
+    using inner = T;
+};
+
+template <typename T>
+struct IsVector : std::false_type {};
+
+template <typename T>
+struct IsVector<std::vector<T>> : std::true_type {
+    using inner = T;
+};
+
+template <typename T>
+inline Json json_schema_for_type();
+
+template <typename T>
+inline Json json_schema_for_entity() {
+    Json props = Json::object();
+    Json req = Json::array();
+
+    std::apply([&](const auto&... field) {
+        (([&] {
+            using FieldPtr = decltype(field.ptr);
+            using MemberT = std::remove_cvref_t<decltype(std::declval<T>().*std::declval<FieldPtr>())>;
+            const std::string fname(field.name);
+            if constexpr (IsOptional<MemberT>::value) {
+                Json inner = json_schema_for_type<typename IsOptional<MemberT>::inner>();
+                if (inner.contains("type") && inner["type"].is_string()) {
+                    inner["type"] = Json::array({inner["type"].get<std::string>(), "null"});
+                }
+                props[fname] = std::move(inner);
+            } else {
+                props[fname] = json_schema_for_type<MemberT>();
+                req.push_back(fname);
+            }
+        }()), ...);
+    }, query::EntityMeta<T>::fields());
+
+    Json schema = Json::object();
+    schema["type"] = "object";
+    schema["properties"] = std::move(props);
+    if (!req.empty()) {
+        schema["required"] = std::move(req);
+    }
+    return schema;
+}
+
+template <typename T>
+inline Json json_schema_for_type() {
+    using U = std::remove_cvref_t<T>;
+    Json s = Json::object();
+    if constexpr (std::is_same_v<U, bool>) {
+        s["type"] = "boolean";
+        return s;
+    } else if constexpr (std::is_integral_v<U>) {
+        s["type"] = "integer";
+        s["format"] = "int64";
+        return s;
+    } else if constexpr (std::is_floating_point_v<U>) {
+        s["type"] = "number";
+        s["format"] = "double";
+        return s;
+    } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
+        s["type"] = "string";
+        return s;
+    } else if constexpr (IsVector<U>::value) {
+        s["type"] = "array";
+        s["items"] = json_schema_for_type<typename IsVector<U>::inner>();
+        return s;
+    } else if constexpr (query::EntityMeta<U>::registered) {
+        return json_schema_for_entity<U>();
+    } else {
+        s["type"] = "object";
+        return s;
+    }
+}
+
+inline std::string to_lower_ascii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (unsigned char ch : sv) out.push_back(static_cast<char>(std::tolower(ch)));
+    return out;
+}
+
+inline std::string to_upper_ascii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (unsigned char ch : sv) out.push_back(static_cast<char>(std::toupper(ch)));
+    return out;
+}
+
+/// Converts Forge Router `:id` / `*filepath` patterns into OpenAPI `{id}` / `{filepath}`.
+inline std::string to_openapi_path(std::string_view router_path) {
+    std::string out;
+    out.reserve(router_path.size() + 4);
+    std::size_t i = 0;
+    while (i < router_path.size()) {
+        if ((router_path[i] == ':' || router_path[i] == '*') && (i == 0 || router_path[i - 1] == '/')) {
+            ++i;
+            std::size_t start = i;
+            while (i < router_path.size() && router_path[i] != '/') ++i;
+            out.push_back('{');
+            out.append(router_path.substr(start, i - start));
+            out.push_back('}');
+        } else {
+            out.push_back(router_path[i]);
+            ++i;
+        }
+    }
+    return out.empty() ? "/" : out;
+}
+
+inline std::string infer_default_tag(std::string_view path) {
+    // Pick first meaningful non-version segment (e.g. "/api/v1/users/:id" -> "users")
+    std::size_t i = 0;
+    while (i < path.size()) {
+        while (i < path.size() && path[i] == '/') ++i;
+        if (i >= path.size()) break;
+        std::size_t end = path.find('/', i);
+        std::string_view seg = (end == std::string_view::npos) ? path.substr(i) : path.substr(i, end - i);
+        i = (end == std::string_view::npos) ? path.size() : end + 1;
+        if (seg == "api" || (seg.size() >= 2 && seg[0] == 'v' && std::isdigit(static_cast<unsigned char>(seg[1])))) {
+            continue;
+        }
+        if (!seg.empty() && seg[0] != ':' && seg[0] != '*') {
+            return std::string(seg);
+        }
+    }
+    return "default";
+}
+
+inline std::string build_explorer_html(std::string_view title, std::string_view spec_url) {
+    std::string html;
+    html.reserve(4800);
+    html += R"(<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>)";
+    html.append(title);
+    html += R"( — Forge API Explorer</title>
+<style>
+:root{--bg:#0f141e;--card:#161d2b;--border:#263246;--txt:#e6edf7;--muted:#93a4bd;--acc:#38bdf8;--green:#34d399;--amber:#fbbf24;--red:#f87171;--purple:#c084fc;}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.5;padding:24px;}
+.wrap{max-width:1080px;margin:0 auto;}
+header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;border-bottom:1px solid var(--border);padding-bottom:16px;margin-bottom:20px;}
+h1{font-size:1.5rem;font-weight:800;}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:.75rem;font-weight:700;background:#1e293b;color:var(--acc);border:1px solid var(--border);}
+.auth-bar{display:flex;gap:8px;align-items:center;margin-bottom:18px;background:var(--card);padding:12px;border-radius:10px;border:1px solid var(--border);}
+input,textarea{background:#0b0f17;color:var(--txt);border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-family:ui-monospace,Consolas,monospace;font-size:.85rem;width:100%;}
+button{background:var(--acc);color:#09101a;border:none;border-radius:6px;padding:7px 14px;font-weight:700;cursor:pointer;}
+button:hover{opacity:.9;}
+.op{background:var(--card);border:1px solid var(--border);border-radius:10px;margin-bottom:12px;overflow:hidden;}
+.op-head{display:flex;align-items:center;gap:12px;padding:12px 14px;cursor:pointer;}
+.m{font-family:ui-monospace,Consolas,monospace;font-weight:800;font-size:.78rem;padding:3px 9px;border-radius:5px;min-width:68px;text-align:center;}
+.GET{background:#0c4a6e;color:#7dd3fc;}.POST{background:#064e3b;color:#6ee7b7;}.PUT,.PATCH{background:#78350f;color:#fde68a;}.DELETE{background:#7f1d1d;color:#fca5a5;}
+.path{font-family:ui-monospace,Consolas,monospace;font-weight:700;}
+.sum{color:var(--muted);font-size:.88rem;margin-left:auto;}
+.op-body{display:none;border-top:1px solid var(--border);padding:14px;background:#111827;}
+.op.open .op-body{display:block;}
+.row{display:grid;grid-template-columns:160px 1fr;gap:8px;align-items:center;margin-bottom:8px;}
+pre{background:#090d14;border:1px solid var(--border);border-radius:8px;padding:12px;overflow:auto;font-size:.82rem;margin-top:10px;color:#cbd5e1;max-height:320px;}
+.schemas{margin-top:26px;}
+.schemas h2{font-size:1.15rem;margin-bottom:10px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1 id="api-title">Forge API Explorer</h1>
+      <div id="api-desc" style="color:var(--muted);font-size:.9rem;margin-top:4px;"></div>
+    </div>
+    <div><span class="badge" id="api-ver">OpenAPI 3.1.0</span> <a href=")";
+    html.append(spec_url);
+    html += R"(" style="color:var(--acc);margin-left:10px;font-size:.85rem;">openapi.json</a></div>
+  </header>
+  <div class="auth-bar">
+    <strong style="white-space:nowrap;font-size:.85rem;">Bearer Token:</strong>
+    <input id="gf-token" type="text" placeholder="Optional JWT / API token for Authorization header" />
+  </div>
+  <div id="ops">Loading OpenAPI 3.1 specification...</div>
+  <div class="schemas" id="schemas"></div>
+</div>
+<script>
+const SPEC_URL = )";
+    html += Json(std::string(spec_url)).dump();
+    html += R"(;
+async function init(){
+  const res = await fetch(SPEC_URL);
+  const spec = await res.json();
+  document.getElementById('api-title').textContent = (spec.info && spec.info.title) || 'goforge API';
+  document.getElementById('api-desc').textContent = (spec.info && spec.info.description) || '';
+  document.getElementById('api-ver').textContent = 'v' + ((spec.info && spec.info.version) || '1.0.0') + ' · OpenAPI ' + (spec.openapi || '3.1.0');
+  const opsEl = document.getElementById('ops');
+  opsEl.innerHTML = '';
+  let idx = 0;
+  for (const [path, methods] of Object.entries(spec.paths || {})) {
+    for (const [m, op] of Object.entries(methods)) {
+      const M = m.toUpperCase();
+      const id = 'op_' + (++idx);
+      const card = document.createElement('div');
+      card.className = 'op';
+      const params = op.parameters || [];
+      let paramsHtml = params.map(p => `<div class="row"><label>${p.name} (${p.in})</label><input data-param="${p.name}" placeholder="${p.name}" /></div>`).join('');
+      let bodyHtml = (M === 'POST' || M === 'PUT' || M === 'PATCH') ? `<div style="margin:8px 0;"><label style="display:block;font-size:.82rem;color:var(--muted);margin-bottom:4px;">JSON Body</label><textarea rows="4" data-body="1">{}</textarea></div>` : '';
+      card.innerHTML = `<div class="op-head"><span class="m ${M}">${M}</span><span class="path">${path}</span><span class="sum">${op.summary || ''}</span></div>
+        <div class="op-body">${op.description ? `<p style="color:var(--muted);margin-bottom:10px;font-size:.88rem;">${op.description}</p>` : ''}${paramsHtml}${bodyHtml}<button type="button">Send ${M}</button><pre id="${id}_out">Click Send to execute live request.</pre></div>`;
+      card.querySelector('.op-head').onclick = () => card.classList.toggle('open');
+      card.querySelector('button').onclick = async () => {
+        let url = path;
+        card.querySelectorAll('input[data-param]').forEach(inp => {
+          url = url.replace('{' + inp.dataset.param + '}', encodeURIComponent(inp.value || '1'));
+        });
+        const headers = {};
+        const tok = document.getElementById('gf-token').value.trim();
+        if (tok) headers['Authorization'] = 'Bearer ' + tok;
+        const initObj = { method: M, headers };
+        const tb = card.querySelector('textarea[data-body]');
+        if (tb) { headers['Content-Type'] = 'application/json'; initObj.body = tb.value; }
+        const out = document.getElementById(id + '_out');
+        out.textContent = 'Sending ' + M + ' ' + url + '...';
+        try {
+          const r = await fetch(url, initObj);
+          const txt = await r.text();
+          let pretty = txt;
+          try { pretty = JSON.stringify(JSON.parse(txt), null, 2); } catch {}
+          out.textContent = 'HTTP ' + r.status + '\n\n' + pretty;
+        } catch (e) { out.textContent = 'Error: ' + e; }
+      };
+      opsEl.appendChild(card);
+    }
+  }
+  const sc = (spec.components && spec.components.schemas) || {};
+  if (Object.keys(sc).length) {
+    document.getElementById('schemas').innerHTML = '<h2>Component Schemas</h2><pre>' + JSON.stringify(sc, null, 2) + '</pre>';
+  }
+}
+init();
+</script>
+</body>
+</html>)";
+    return html;
+}
+
+} // namespace detail
+
+/// Generates an OpenAPI 3.1 / JSON Schema 2020-12 object directly from a `GOFORGE_MODEL` type at compile time.
+template <typename Model>
+[[nodiscard]] inline Json schema_for() {
+    static_assert(query::EntityMeta<Model>::registered,
+                  "goforge::openapi::schema_for<Model>() requires GOFORGE_MODEL or GOFORGE_MODEL_TABLE.");
+    return detail::json_schema_for_entity<Model>();
+}
+
+/**
+ * @class OpenApiBuilder
+ * @brief Collects API metadata, compile-time model schemas, and route annotations, then builds
+ *        an OpenAPI 3.1.0 JSON specification from a live `goforge::web::Router`.
+ */
+class OpenApiBuilder {
+    OpenApiInfo info_{};
+    Json schemas_ = Json::object();
+    Json security_schemes_ = Json::object();
+    std::unordered_map<std::string, RouteDoc> route_docs_;
+    bool hide_internal_routes_{true};
+
+    static std::string route_key(std::string_view method, std::string_view path) {
+        return detail::to_upper_ascii(method) + " " + std::string(path);
+    }
+
+public:
+    OpenApiBuilder() = default;
+
+    OpenApiBuilder& info(OpenApiInfo inf) {
+        info_ = std::move(inf);
+        return *this;
+    }
+
+    OpenApiBuilder& hide_internal_routes(bool hide) noexcept {
+        hide_internal_routes_ = hide;
+        return *this;
+    }
+
+    /// Registers a `GOFORGE_MODEL` / `GOFORGE_MODEL_TABLE` struct into `#/components/schemas/<name>`.
+    template <typename Model>
+    OpenApiBuilder& register_model(std::string name = "") {
+        static_assert(query::EntityMeta<Model>::registered,
+                      "register_model<Model>() requires GOFORGE_MODEL or GOFORGE_MODEL_TABLE.");
+        if (name.empty()) {
+            name = std::string(query::EntityMeta<Model>::table_name);
+        }
+        schemas_[name] = schema_for<Model>();
+        return *this;
+    }
+
+    OpenApiBuilder& register_schema(std::string name, Json schema) {
+        schemas_[std::move(name)] = std::move(schema);
+        return *this;
+    }
+
+    OpenApiBuilder& add_bearer_security(std::string scheme_name = "BearerAuth") {
+        security_schemes_[std::move(scheme_name)] = Json{
+            {"type", "http"},
+            {"scheme", "bearer"},
+            {"bearerFormat", "JWT"}
+        };
+        return *this;
+    }
+
+    OpenApiBuilder& annotate(std::string method, std::string path, RouteDoc doc) {
+        route_docs_[route_key(method, path)] = std::move(doc);
+        return *this;
+    }
+
+    /// Generates the complete OpenAPI 3.1.0 JSON specification from `router.routes()`.
+    [[nodiscard]] Json build(const web::Router& router,
+                             std::string_view exclude_json_path = "",
+                             std::string_view exclude_docs_path = "") const {
+        Json doc{
+            {"openapi", "3.1.0"},
+            {"info", Json{
+                {"title", info_.title},
+                {"version", info_.version},
+                {"description", info_.description}
+            }},
+            {"paths", Json::object()}
+        };
+
+        if (!info_.server_url.empty()) {
+            doc["servers"] = Json::array({Json{{"url", info_.server_url}}});
+        }
+
+        Json components = Json::object();
+        if (!schemas_.empty()) components["schemas"] = schemas_;
+        if (!security_schemes_.empty()) components["securitySchemes"] = security_schemes_;
+        if (!components.empty()) doc["components"] = std::move(components);
+
+        for (const auto& ri : router.routes()) {
+            if (hide_internal_routes_ && ri.path.rfind("/__goforge/", 0) == 0) continue;
+            if (!exclude_json_path.empty() && ri.path == exclude_json_path) continue;
+            if (!exclude_docs_path.empty() && ri.path == exclude_docs_path) continue;
+
+            const std::string oa_path = detail::to_openapi_path(ri.path);
+            const std::string oa_method = detail::to_lower_ascii(ri.method);
+
+            Json op = Json::object();
+            const auto it = route_docs_.find(route_key(ri.method, ri.path));
+            const RouteDoc* rdoc = (it != route_docs_.end()) ? &it->second : nullptr;
+
+            op["summary"] = (rdoc && !rdoc->summary.empty()) ? rdoc->summary : (ri.method + " " + oa_path);
+            if (rdoc && !rdoc->description.empty()) {
+                op["description"] = rdoc->description;
+            }
+            std::string tag = (rdoc && !rdoc->tag.empty()) ? rdoc->tag : detail::infer_default_tag(ri.path);
+            op["tags"] = Json::array({std::move(tag)});
+
+            if (!ri.path_params.empty()) {
+                Json params = Json::array();
+                for (const auto& pname : ri.path_params) {
+                    params.push_back(Json{
+                        {"name", pname},
+                        {"in", "path"},
+                        {"required", true},
+                        {"schema", Json{{"type", "string"}}}
+                    });
+                }
+                op["parameters"] = std::move(params);
+            }
+
+            if (rdoc && !rdoc->request_schema.empty()) {
+                Json ref_obj = Json::object();
+                ref_obj["$ref"] = "#/components/schemas/" + rdoc->request_schema;
+                Json media_obj = Json::object();
+                media_obj["schema"] = std::move(ref_obj);
+                Json content_obj = Json::object();
+                content_obj["application/json"] = std::move(media_obj);
+                Json req_body = Json::object();
+                req_body["required"] = true;
+                req_body["content"] = std::move(content_obj);
+                op["requestBody"] = std::move(req_body);
+            }
+
+            if (rdoc && rdoc->bearer_auth) {
+                std::string scheme = security_schemes_.empty() ? "BearerAuth" : security_schemes_.begin().key();
+                Json sec_item = Json::object();
+                sec_item[scheme] = Json::array();
+                op["security"] = Json::array({std::move(sec_item)});
+            }
+
+            const std::string code = std::to_string(rdoc ? rdoc->success_status : 200);
+            Json resp_obj = Json::object();
+            resp_obj["description"] = "Successful response";
+            if (rdoc && !rdoc->response_schema.empty()) {
+                Json ref_obj = Json::object();
+                ref_obj["$ref"] = "#/components/schemas/" + rdoc->response_schema;
+                Json media_obj = Json::object();
+                media_obj["schema"] = std::move(ref_obj);
+                Json content_obj = Json::object();
+                content_obj["application/json"] = std::move(media_obj);
+                resp_obj["content"] = std::move(content_obj);
+            }
+            Json responses_obj = Json::object();
+            responses_obj[code] = std::move(resp_obj);
+            op["responses"] = std::move(responses_obj);
+
+            doc["paths"][oa_path][oa_method] = std::move(op);
+        }
+
+        return doc;
+    }
+
+    /// Mounts `GET <json_path>` (OpenAPI 3.1 JSON) and `GET <docs_path>` (offline interactive Forge API Explorer).
+    /// Safe even when called on a temporary `OpenApiBuilder` (captures a snapshot copy).
+    void mount(web::Router& router,
+               std::string json_path = "/openapi.json",
+               std::string docs_path = "/docs") const {
+        auto snapshot = std::make_shared<OpenApiBuilder>(*this);
+        mount_shared(std::move(snapshot), router, std::move(json_path), std::move(docs_path));
+    }
+
+    /// Mounts using a shared `OpenApiBuilder` so subsequent `.register_model()` / `.annotate()` calls appear live.
+    static void mount_shared(std::shared_ptr<OpenApiBuilder> self,
+                             web::Router& router,
+                             std::string json_path = "/openapi.json",
+                             std::string docs_path = "/docs") {
+        const std::string jp = json_path;
+        const std::string dp = docs_path;
+        router.get(jp, [self, &router, jp, dp](web::HttpContext& c) {
+            c.json(200, self->build(router, jp, dp));
+        });
+        if (!dp.empty()) {
+            router.get(dp, [self, jp](web::HttpContext& c) {
+                c.html(200, detail::build_explorer_html(self->info_.title, jp));
+            });
+        }
+    }
+};
+
+} // namespace goforge::openapi
+// ---- end goforge/web/openapi.hpp ----
 // ---- begin goforge/web/middleware.hpp ----
 
 /**
  * @file middleware.hpp
- * @brief Built-in Gin-style middleware components for `goforge::web::Router`:
- *        `recovery`, `request_logger`, `timeout`, `rate_limit` (via `gorun::Semaphore`),
- *        and `bearer_auth`.
+ * @brief Built-in HTTP middleware components for `goforge::web::Router`:
+ *        `recovery`, `request_logger`, `timeout`, `rate_limit` (concurrency),
+ *        `rate_limit_rps` (per-key token bucket), `bearer_auth`, `cors`,
+ *        `security_headers`, and `request_id`.
  */
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "gorun/gorun.hpp"
 
@@ -4730,10 +6449,6 @@ inline HandlerFunc request_logger(std::function<void(const RequestLogEntry&)> si
 
 /**
  * @brief Attaches a `gorun::with_timeout(c.go_ctx(), limit)` deadline to `HttpContext`.
- *
- * Cooperative handlers/middleware observing `c.go_ctx()` (via `gorun::select`, `sleep_with_context`,
- * or `AsyncTcpSocket`) abort immediately upon deadline expiration. If the deadline expires without
- * an explicit response (or with `DeadlineExceeded`), this middleware returns `504 Gateway Timeout`.
  */
 inline HandlerFunc timeout(std::chrono::milliseconds limit) {
     return [limit](HttpContext& c) {
@@ -4754,9 +6469,6 @@ inline HandlerFunc timeout(std::chrono::milliseconds limit) {
 
 /**
  * @brief Concurrency limiter backed by `gorun::Semaphore` (zero OS-thread blocking).
- * @param max_concurrent Maximum number of concurrent green routines allowed through this middleware.
- * @param reject_immediately If `true`, immediately returns `429 Too Many Requests` when saturated;
- *                           if `false`, parks excess green routines on `gorun::Semaphore` until a slot opens.
  */
 inline HandlerFunc rate_limit(std::size_t max_concurrent, bool reject_immediately = false) {
     auto sem = std::make_shared<gorun::Semaphore>(
@@ -4777,8 +6489,109 @@ inline HandlerFunc rate_limit(std::size_t max_concurrent, bool reject_immediatel
 }
 
 /**
+ * @struct RateLimitRpsConfig
+ * @brief Token-bucket per-key / per-IP request rate limiter configuration.
+ */
+struct RateLimitRpsConfig {
+    double requests_per_sec{100.0};
+    std::size_t burst{100};
+    std::size_t max_keys{16384};
+    std::function<std::string(const HttpContext&)> key_fn{};
+};
+
+/**
+ * @brief Per-key / per-IP token-bucket rate limiter returning `429 Too Many Requests`
+ *        with `Retry-After` and `X-RateLimit-Remaining` headers when exhausted.
+ */
+inline HandlerFunc rate_limit_rps(RateLimitRpsConfig cfg = {}) {
+    if (cfg.requests_per_sec <= 0.0) cfg.requests_per_sec = 1.0;
+    if (cfg.burst == 0) cfg.burst = 1;
+    if (cfg.max_keys == 0) cfg.max_keys = 1024;
+
+    struct Bucket {
+        double tokens{0.0};
+        std::chrono::steady_clock::time_point last_refill;
+    };
+    struct State {
+        gorun::Mutex mtx;
+        std::unordered_map<std::string, Bucket> buckets;
+    };
+    auto st = std::make_shared<State>();
+
+    return [cfg = std::move(cfg), st](HttpContext& c) {
+        std::string key;
+        if (cfg.key_fn) {
+            key = cfg.key_fn(c);
+        } else if (auto xff = c.header("X-Forwarded-For"); xff && !xff->empty()) {
+            auto comma = xff->find(',');
+            key = std::string(comma == std::string_view::npos ? *xff : xff->substr(0, comma));
+        } else if (!c.remote_addr().empty()) {
+            key = c.remote_addr();
+            if (auto colon = key.rfind(':'); colon != std::string::npos) {
+                key.resize(colon);
+            }
+        } else {
+            key = "local";
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        bool allowed = false;
+        std::size_t remaining = 0;
+        std::int64_t retry_after_sec = 1;
+
+        {
+            std::lock_guard lk(st->mtx);
+            auto it = st->buckets.find(key);
+            if (it == st->buckets.end()) {
+                if (st->buckets.size() >= cfg.max_keys) {
+                    // Evict stalest bucket to keep memory strictly bounded
+                    auto oldest = st->buckets.begin();
+                    for (auto cur = st->buckets.begin(); cur != st->buckets.end(); ++cur) {
+                        if (cur->second.last_refill < oldest->second.last_refill) oldest = cur;
+                    }
+                    st->buckets.erase(oldest);
+                }
+                auto [ins_it, _] = st->buckets.emplace(
+                    key, Bucket{static_cast<double>(cfg.burst), now}
+                );
+                it = ins_it;
+            } else {
+                const double elapsed = std::chrono::duration<double>(now - it->second.last_refill).count();
+                if (elapsed > 0.0) {
+                    it->second.tokens = std::min(
+                        static_cast<double>(cfg.burst),
+                        it->second.tokens + elapsed * cfg.requests_per_sec
+                    );
+                    it->second.last_refill = now;
+                }
+            }
+
+            if (it->second.tokens >= 1.0) {
+                it->second.tokens -= 1.0;
+                allowed = true;
+                remaining = static_cast<std::size_t>(std::floor(it->second.tokens));
+            } else {
+                const double deficit = 1.0 - it->second.tokens;
+                retry_after_sec = std::max<std::int64_t>(
+                    1, static_cast<std::int64_t>(std::ceil(deficit / cfg.requests_per_sec))
+                );
+            }
+        }
+
+        c.set_header("X-RateLimit-Limit", std::to_string(cfg.burst));
+        c.set_header("X-RateLimit-Remaining", std::to_string(remaining));
+
+        if (!allowed) {
+            c.set_header("Retry-After", std::to_string(retry_after_sec));
+            c.abort_with_error(429, "too_many_requests", "rate limit exceeded");
+            return;
+        }
+        c.next();
+    };
+}
+
+/**
  * @brief Bearer token authentication middleware (`Authorization: Bearer <token>`).
- * @param validator Receives the raw token and returns an authenticated subject string (or `std::nullopt` to reject with 401).
  */
 inline HandlerFunc bearer_auth(std::function<std::optional<std::string>(std::string_view)> validator) {
     return [validator = std::move(validator)](HttpContext& c) {
@@ -4799,13 +6612,246 @@ inline HandlerFunc bearer_auth(std::function<std::optional<std::string>(std::str
     };
 }
 
+/**
+ * @struct CorsConfig
+ * @brief Cross-Origin Resource Sharing (CORS) middleware configuration.
+ */
+struct CorsConfig {
+    std::vector<std::string> allowed_origins{"*"};
+    std::string allowed_methods{"GET, POST, PUT, PATCH, DELETE, OPTIONS"};
+    std::string allowed_headers{"Authorization, Content-Type, X-Request-Id, Idempotency-Key"};
+    std::string exposed_headers{"X-Request-Id, X-RateLimit-Remaining"};
+    bool allow_credentials{false};
+    std::int64_t max_age_seconds{600};
+};
+
+/**
+ * @brief Applies CORS headers and short-circuits preflight `OPTIONS` requests with `204 No Content`.
+ */
+inline HandlerFunc cors(CorsConfig cfg = {}) {
+    return [cfg = std::move(cfg)](HttpContext& c) {
+        auto origin = c.header("Origin");
+        std::string matched_origin;
+        if (origin && !origin->empty()) {
+            for (const auto& allowed : cfg.allowed_origins) {
+                if (allowed == "*") {
+                    matched_origin = cfg.allow_credentials ? std::string(*origin) : "*";
+                    break;
+                }
+                if (allowed == *origin) {
+                    matched_origin = allowed;
+                    break;
+                }
+            }
+        } else if (!cfg.allowed_origins.empty() && cfg.allowed_origins.front() == "*" && !cfg.allow_credentials) {
+            matched_origin = "*";
+        }
+
+        if (!matched_origin.empty()) {
+            c.set_header("Access-Control-Allow-Origin", matched_origin);
+            if (matched_origin != "*") {
+                c.set_header("Vary", "Origin");
+            }
+            if (cfg.allow_credentials) {
+                c.set_header("Access-Control-Allow-Credentials", "true");
+            }
+            if (!cfg.exposed_headers.empty()) {
+                c.set_header("Access-Control-Expose-Headers", cfg.exposed_headers);
+            }
+        }
+
+        if (c.method() == "OPTIONS") {
+            if (!cfg.allowed_methods.empty()) c.set_header("Access-Control-Allow-Methods", cfg.allowed_methods);
+            if (!cfg.allowed_headers.empty()) c.set_header("Access-Control-Allow-Headers", cfg.allowed_headers);
+            if (cfg.max_age_seconds > 0) c.set_header("Access-Control-Max-Age", std::to_string(cfg.max_age_seconds));
+            c.no_content();
+            c.abort();
+            return;
+        }
+        c.next();
+    };
+}
+
+/**
+ * @struct SecurityHeadersConfig
+ * @brief Standard browser security headers applied on every response.
+ */
+struct SecurityHeadersConfig {
+    std::string content_type_options{"nosniff"};
+    std::string frame_options{"DENY"};
+    std::string referrer_policy{"strict-origin-when-cross-origin"};
+    std::string content_security_policy{};
+    std::string strict_transport_security{};
+};
+
+/**
+ * @brief Injects defensive HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, etc.).
+ */
+inline HandlerFunc security_headers(SecurityHeadersConfig cfg = {}) {
+    return [cfg = std::move(cfg)](HttpContext& c) {
+        if (!cfg.content_type_options.empty()) c.set_header("X-Content-Type-Options", cfg.content_type_options);
+        if (!cfg.frame_options.empty())        c.set_header("X-Frame-Options", cfg.frame_options);
+        if (!cfg.referrer_policy.empty())      c.set_header("Referrer-Policy", cfg.referrer_policy);
+        if (!cfg.content_security_policy.empty()) c.set_header("Content-Security-Policy", cfg.content_security_policy);
+        if (!cfg.strict_transport_security.empty()) c.set_header("Strict-Transport-Security", cfg.strict_transport_security);
+        c.next();
+    };
+}
+
+/**
+ * @brief Propagates an existing safe `X-Request-Id` header or generates a unique monotonic ID,
+ *        storing it in `c.set("request_id", id)` and echoing it on the HTTP response.
+ */
+inline HandlerFunc request_id(std::string header_name = "X-Request-Id") {
+    auto seq = std::make_shared<std::atomic<std::uint64_t>>(1);
+    return [header_name = std::move(header_name), seq](HttpContext& c) {
+        std::string id;
+        if (auto incoming = c.header(header_name); incoming && !incoming->empty() && incoming->size() <= 128) {
+            bool safe = true;
+            for (unsigned char ch : *incoming) {
+                if (ch < 0x21 || ch > 0x7e) { safe = false; break; }
+            }
+            if (safe) id = std::string(*incoming);
+        }
+        if (id.empty()) {
+            id = "gf_" + std::to_string(seq->fetch_add(1, std::memory_order_relaxed));
+        }
+        c.set("request_id", id);
+        c.set_header(header_name, id);
+        c.next();
+    };
+}
+
 } // namespace goforge::web::middleware
 // ---- end goforge/web/middleware.hpp ----
+// ---- begin goforge/web/static_files.hpp ----
+
+/**
+ * @file static_files.hpp
+ * @brief Safe static asset serving for `goforge::web` with MIME detection,
+ *        path-traversal protection, Cache-Control, and weak ETag (`304 Not Modified`).
+ */
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
+
+
+
+namespace goforge::web {
+
+struct StaticFilesConfig {
+    std::filesystem::path root_dir;
+    std::string index_file{"index.html"};
+    std::string cache_control{"public, max-age=3600"};
+    bool enable_etag{true};
+};
+
+[[nodiscard]] inline std::string_view mime_type_for_extension(std::string_view ext) noexcept {
+    std::string low;
+    low.reserve(ext.size());
+    for (unsigned char c : ext) low.push_back(static_cast<char>(std::tolower(c)));
+
+    if (low == ".html" || low == ".htm") return "text/html; charset=utf-8";
+    if (low == ".css")   return "text/css; charset=utf-8";
+    if (low == ".js" || low == ".mjs") return "application/javascript; charset=utf-8";
+    if (low == ".json")  return "application/json; charset=utf-8";
+    if (low == ".svg")   return "image/svg+xml";
+    if (low == ".png")   return "image/png";
+    if (low == ".jpg" || low == ".jpeg") return "image/jpeg";
+    if (low == ".gif")   return "image/gif";
+    if (low == ".webp")  return "image/webp";
+    if (low == ".ico")   return "image/x-icon";
+    if (low == ".woff2") return "font/woff2";
+    if (low == ".woff")  return "font/woff";
+    if (low == ".txt")   return "text/plain; charset=utf-8";
+    if (low == ".xml")   return "application/xml; charset=utf-8";
+    if (low == ".pdf")   return "application/pdf";
+    if (low == ".wasm")  return "application/wasm";
+    return "application/octet-stream";
+}
+
+/// Creates a `Router` handler designed for `GET /prefix/*filepath` static asset routes.
+[[nodiscard]] inline HandlerFunc make_static_handler(StaticFilesConfig cfg) {
+    std::error_code ec;
+    std::filesystem::path canonical_root = std::filesystem::weakly_canonical(cfg.root_dir, ec);
+    if (ec) canonical_root = cfg.root_dir.lexically_normal();
+
+    return [cfg = std::move(cfg), canonical_root = std::move(canonical_root)](HttpContext& c) {
+        std::string rel = c.param_or("filepath");
+        if (rel.find('\0') != std::string::npos || rel.find("..") != std::string::npos || rel.find('\\') != std::string::npos) {
+            c.error(403, "forbidden", "invalid asset path");
+            return;
+        }
+        while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
+
+        std::filesystem::path candidate = rel.empty()
+            ? (canonical_root / cfg.index_file)
+            : (canonical_root / std::filesystem::path(rel));
+
+        std::error_code rec;
+        std::filesystem::path resolved = std::filesystem::weakly_canonical(candidate, rec);
+        if (rec) {
+            c.error(404, "not_found");
+            return;
+        }
+
+        // Strict root containment check
+        auto root_str = canonical_root.generic_string();
+        auto res_str = resolved.generic_string();
+        if (!root_str.empty() && root_str.back() != '/') root_str.push_back('/');
+        if (res_str != canonical_root.generic_string() && !res_str.starts_with(root_str)) {
+            c.error(403, "forbidden", "path escapes static root");
+            return;
+        }
+
+        if (std::filesystem::is_directory(resolved, rec)) {
+            resolved /= cfg.index_file;
+        }
+        if (!std::filesystem::is_regular_file(resolved, rec)) {
+            c.error(404, "not_found");
+            return;
+        }
+
+        const auto fsize = std::filesystem::file_size(resolved, rec);
+        const auto mtime = std::filesystem::last_write_time(resolved, rec);
+        const auto mtime_ticks = std::chrono::duration_cast<std::chrono::seconds>(mtime.time_since_epoch()).count();
+
+        if (!cfg.cache_control.empty()) {
+            c.set_header("Cache-Control", cfg.cache_control);
+        }
+
+        if (cfg.enable_etag) {
+            std::string etag = "W/\"" + std::to_string(fsize) + "-" + std::to_string(mtime_ticks) + "\"";
+            c.set_header("ETag", etag);
+            if (auto inm = c.header("If-None-Match"); inm && *inm == etag) {
+                c.status(304);
+                return;
+            }
+        }
+
+        std::ifstream ifs(resolved, std::ios::binary);
+        if (!ifs) {
+            c.error(404, "not_found");
+            return;
+        }
+        std::string bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        c.data(200, mime_type_for_extension(resolved.extension().string()), std::move(bytes));
+    };
+}
+
+} // namespace goforge::web
+// ---- end goforge/web/static_files.hpp ----
 // ---- begin goforge/web/blade.hpp ----
 
 /**
  * @file blade.hpp
- * @brief Laravel Blade-style HTML template engine (`goforge::blade`) for C++20/23.
+ * @brief Forge Templates-style HTML template engine (`goforge::blade`) for C++20/23.
  *
  * Supports:
  * - Escaped echo `{{ expr }}` (auto XSS-escaped) and raw echo `{!! expr !!}`
@@ -5493,7 +7539,7 @@ struct BladeTemplate {
 
 /**
  * @class BladeEngine
- * @brief Compiled Laravel Blade-style template engine with layout inheritance (`@extends`/`@section`/`@yield`),
+ * @brief Compiled Forge Templates-style template engine with layout inheritance (`@extends`/`@section`/`@yield`),
  *        partials (`@include`), in-memory registration, and optional filesystem `.blade.html` hot-reload.
  */
 class BladeEngine {
@@ -5525,10 +7571,17 @@ class BladeEngine {
     [[nodiscard]] std::filesystem::path resolve_template_path(std::string_view name) const {
         std::string rel(name);
         std::replace(rel.begin(), rel.end(), '.', '/');
-        if (!rel.ends_with(".blade.html") && !rel.ends_with(".html")) {
-            rel += ".blade.html";
+        if (rel.ends_with(".forge.html") || rel.ends_with(".blade.html") || rel.ends_with(".html")) {
+            return views_dir_ / rel;
         }
-        return views_dir_ / rel;
+        std::error_code ec;
+        auto forge_path = views_dir_ / (rel + ".forge.html");
+        if (std::filesystem::exists(forge_path, ec)) return forge_path;
+        auto blade_path = views_dir_ / (rel + ".blade.html");
+        if (std::filesystem::exists(blade_path, ec)) return blade_path;
+        auto html_path = views_dir_ / (rel + ".html");
+        if (std::filesystem::exists(html_path, ec)) return html_path;
+        return forge_path;
     }
 
     [[nodiscard]] BladeTemplate load_template(const std::string& name) const {
@@ -5728,19 +7781,27 @@ public:
         return render_template_obj(load_template(name), data);
     }
 
-    /// Compiles and renders an inline Blade string directly (ideal for one-off views or Live components).
-    [[nodiscard]] std::string render_string(std::string_view blade_source, const Json& data = Json::object()) const {
-        return render_template_obj(compile_source(blade_source), data);
+    /// Compiles and renders an inline Forge template string directly.
+    [[nodiscard]] std::string render_string(std::string_view template_source, const Json& data = Json::object()) const {
+        return render_template_obj(compile_source(template_source), data);
     }
 };
 
 } // namespace goforge::blade
+
+/// Primary Forge Templates namespace (`goforge::tpl`) with full compatibility for `goforge::blade`.
+namespace goforge::tpl {
+using TemplateEngine = blade::BladeEngine;
+using TemplateError  = blade::BladeError;
+using CompiledTemplate = blade::BladeTemplate;
+using blade::escape_html;
+} // namespace goforge::tpl
 // ---- end goforge/web/blade.hpp ----
 // ---- begin goforge/web/live.hpp ----
 
 /**
  * @file live.hpp
- * @brief Livewire / Blazor-style Server-Driven Reactive HTML Component Engine (`goforge::live`)
+ * @brief Forge Pulse-style Server-Driven Reactive HTML Component Engine (`goforge::live`)
  *        for C++20/23.
  *
  * Features:
@@ -6027,7 +8088,7 @@ struct ActionResponseEffects {
 
 /**
  * @class Component
- * @brief Base class for Livewire/Blazor-style server-driven C++20 UI components.
+ * @brief Base class for Forge Pulse server-driven C++20 UI components.
  */
 class Component {
     ActionResponseEffects effects_{};
@@ -6059,6 +8120,9 @@ public:
 
     /// Optional auto-poll interval in milliseconds (`0` = disabled).
     [[nodiscard]] virtual std::uint32_t poll_interval_ms() const noexcept { return 0; }
+
+    /// Enables real-time Server-Sent Events push (`GET /__goforge/live/stream?sid=...`) for sub-ms server updates.
+    [[nodiscard]] virtual bool enable_sse_push() const noexcept { return false; }
 
     ActionResponseEffects consume_effects() {
         auto out = std::move(effects_);
@@ -6247,6 +8311,24 @@ inline constexpr std::string_view kLiveClientJs = R"JS((function(){
       if (!document.hidden) dispatch(root, "$poll", {}, null, true);
     }, ms);
   });
+
+  document.querySelectorAll("[data-gf-session][gf-stream='true']").forEach(root => {
+    const sid = root.getAttribute("data-gf-session");
+    if (!sid || typeof EventSource === "undefined") return;
+    const es = new EventSource("/__goforge/live/stream?sid=" + encodeURIComponent(sid));
+    es.addEventListener("update", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data.redirect) { window.location.href = data.redirect; return; }
+        if (typeof data.html === "string") {
+          const tpl = document.createElement("template");
+          tpl.innerHTML = data.html;
+          morphChildren(root, tpl.content);
+        }
+        if (data.toast) showToast(data.toast);
+      } catch (_) {}
+    });
+  });
 })();)JS";
 
 // ============================================================================
@@ -6263,6 +8345,7 @@ class LiveEngine {
         std::shared_ptr<Component> component;
         gorun::Mutex mtx;
         std::chrono::steady_clock::time_point last_used;
+        std::vector<std::shared_ptr<gorun::Channel<std::string>>> sse_subs;
     };
 
     LiveConfig cfg_;
@@ -6313,6 +8396,9 @@ class LiveEngine {
         if (const auto poll_ms = comp.poll_interval_ms(); poll_ms > 0) {
             doc += " gf-poll=\"" + std::to_string(poll_ms) + "\"";
         }
+        if (comp.enable_sse_push()) {
+            doc += " gf-stream=\"true\"";
+        }
         doc += ">";
         doc += inner_html;
         doc += "</div><script src=\"/__goforge/live.js\"></script></body></html>";
@@ -6327,10 +8413,109 @@ public:
         return sessions_.size();
     }
 
-    /// Mounts `/__goforge/live.js` and `/__goforge/live/action` onto the router.
+    /// Re-renders session `sid` and pushes an instant SSE `update` frame to all connected streams for that session.
+    bool push_update(const std::string& sid, std::string toast = "") {
+        std::shared_ptr<SessionEntry> entry;
+        {
+            std::lock_guard<gorun::Mutex> lk(store_mtx_);
+            auto it = sessions_.find(sid);
+            if (it == sessions_.end()) return false;
+            entry = it->second;
+            entry->last_used = std::chrono::steady_clock::now();
+        }
+        std::string payload;
+        std::vector<std::shared_ptr<gorun::Channel<std::string>>> subs;
+        {
+            std::lock_guard<gorun::Mutex> lk(entry->mtx);
+            HtmlBuilder hb;
+            entry->component->render(hb);
+            Json frame{{"html", hb.take()}};
+            if (!toast.empty()) frame["toast"] = std::move(toast);
+            payload = frame.dump();
+            subs = entry->sse_subs;
+        }
+        std::size_t delivered = 0;
+        for (const auto& ch : subs) {
+            std::string frame_copy = payload;
+            bool is_closed = false;
+            if (ch->try_send(frame_copy, is_closed)) {
+                ++delivered;
+            }
+        }
+        return delivered > 0;
+    }
+
+    /// Re-renders and pushes an instant SSE `update` frame to EVERY active Forge Pulse session.
+    std::size_t broadcast_update(std::string toast = "") {
+        std::vector<std::string> sids;
+        {
+            std::lock_guard<gorun::Mutex> lk(store_mtx_);
+            sids.reserve(sessions_.size());
+            for (const auto& [k, _] : sessions_) sids.push_back(k);
+        }
+        std::size_t pushed = 0;
+        for (const auto& sid : sids) {
+            if (push_update(sid, toast)) ++pushed;
+        }
+        return pushed;
+    }
+
+    /// Mounts `/__goforge/live.js`, `/__goforge/live/action`, and `/__goforge/live/stream` (SSE push).
     void mount_runtime(web::Router& router) {
         router.get("/__goforge/live.js", [](web::HttpContext& ctx) {
             ctx.data(200, "application/javascript; charset=utf-8", std::string(kLiveClientJs));
+        });
+
+        router.get("/__goforge/live/stream", [this](web::HttpContext& ctx) {
+            const std::string sid = ctx.query_or("sid");
+            if (sid.empty()) {
+                ctx.error(400, "missing_session_id", "sid query parameter is required");
+                return;
+            }
+            std::shared_ptr<SessionEntry> entry;
+            {
+                std::lock_guard<gorun::Mutex> lk(store_mtx_);
+                auto it = sessions_.find(sid);
+                if (it == sessions_.end()) {
+                    ctx.error(404, "session_expired", "pulse session expired");
+                    return;
+                }
+                entry = it->second;
+                entry->last_used = std::chrono::steady_clock::now();
+            }
+
+            auto sub_ch = std::make_shared<gorun::Channel<std::string>>(32);
+            {
+                std::lock_guard<gorun::Mutex> lk(entry->mtx);
+                entry->sse_subs.push_back(sub_ch);
+            }
+
+            ctx.sse([entry, sub_ch](http::StreamWriter& sse, gorun::Context sctx) {
+                GORUN_DEFER {
+                    std::lock_guard<gorun::Mutex> lk(entry->mtx);
+                    std::erase(entry->sse_subs, sub_ch);
+                };
+                if (!sse.write_sse_comment("connected")) return;
+                while (!sctx.is_canceled()) {
+                    bool got_msg = false;
+                    bool closed = false;
+                    std::string msg;
+                    gorun::select(
+                        sub_ch->on_recv([&](std::optional<std::string> v) {
+                            if (v) { msg = std::move(*v); got_msg = true; }
+                            else { closed = true; }
+                        }),
+                        gorun::on_timeout(std::chrono::seconds(15), []() {}),
+                        sctx.on_done([&]() { closed = true; })
+                    );
+                    if (closed || sctx.is_canceled()) break;
+                    if (got_msg) {
+                        if (!sse.write_sse(msg, "update")) break;
+                    } else {
+                        if (!sse.write_sse_comment("ping")) break;
+                    }
+                }
+            });
         });
 
         router.post("/__goforge/live/action", [this](web::HttpContext& ctx) {
@@ -6464,13 +8649,1065 @@ public:
 };
 
 } // namespace goforge::live
+
+/// Primary Forge Pulse namespace (`goforge::pulse`) with full compatibility for `goforge::live`.
+namespace goforge::pulse {
+using PulseEngine           = live::LiveEngine;
+using PulseConfig           = live::LiveConfig;
+using Component             = live::Component;
+using TemplateComponent     = live::BladeComponent;
+using MountContext          = live::MountContext;
+using ActionEvent           = live::ActionEvent;
+using ActionResponseEffects = live::ActionResponseEffects;
+using HtmlBuilder           = live::HtmlBuilder;
+using TagBuilder            = live::TagBuilder;
+using live::escape_html;
+} // namespace goforge::pulse
 // ---- end goforge/web/live.hpp ----
+// ---- begin goforge/security/crypto.hpp ----
+
+/**
+ * @file crypto.hpp
+ * @brief Forge Security Kit — zero-dependency pure C++20 SHA-256 (FIPS 180-4),
+ *        HMAC-SHA256 (RFC 2104), constant-time comparison, Base64URL (RFC 4648),
+ *        purpose-isolated HS256 JWT engine, webhook signature verifier, and CSRF guard.
+ */
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+
+
+
+
+namespace goforge::security {
+
+namespace detail {
+
+constexpr std::uint32_t rotr32(std::uint32_t x, unsigned int n) noexcept {
+    return (x >> n) | (x << (32u - n));
+}
+
+inline std::string bytes_to_hex(const std::uint8_t* data, std::size_t len) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.resize(len * 2);
+    for (std::size_t i = 0; i < len; ++i) {
+        out[i * 2]     = kHex[(data[i] >> 4) & 0x0F];
+        out[i * 2 + 1] = kHex[data[i] & 0x0F];
+    }
+    return out;
+}
+
+inline std::int64_t unix_now_seconds() noexcept {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count();
+}
+
+} // namespace detail
+
+/**
+ * @brief Constant-time byte comparison resisting timing side-channel attacks.
+ */
+[[nodiscard]] inline bool constant_time_equal(std::string_view a, std::string_view b) noexcept {
+    const std::size_t max_len = a.size() > b.size() ? a.size() : b.size();
+    volatile std::uint8_t diff = static_cast<std::uint8_t>(a.size() != b.size());
+    for (std::size_t i = 0; i < max_len; ++i) {
+        const std::uint8_t ca = i < a.size() ? static_cast<std::uint8_t>(a[i]) : 0u;
+        const std::uint8_t cb = i < b.size() ? static_cast<std::uint8_t>(b[i]) : 0u;
+        diff = static_cast<std::uint8_t>(diff | static_cast<std::uint8_t>(ca ^ cb));
+    }
+    return diff == 0u;
+}
+
+/**
+ * @brief Computes FIPS 180-4 SHA-256 digest (32 raw bytes).
+ */
+[[nodiscard]] inline std::array<std::uint8_t, 32> sha256_bytes(std::string_view input) {
+    static constexpr std::array<std::uint32_t, 64> kK = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+
+    std::array<std::uint32_t, 8> h = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+
+    const std::uint64_t bit_len = static_cast<std::uint64_t>(input.size()) * 8ull;
+    std::vector<std::uint8_t> msg(input.begin(), input.end());
+    msg.push_back(0x80u);
+    while ((msg.size() % 64u) != 56u) msg.push_back(0x00u);
+    for (int i = 7; i >= 0; --i) {
+        msg.push_back(static_cast<std::uint8_t>((bit_len >> (i * 8)) & 0xFFu));
+    }
+
+    for (std::size_t chunk = 0; chunk < msg.size(); chunk += 64u) {
+        std::uint32_t w[64];
+        for (int i = 0; i < 16; ++i) {
+            const std::size_t j = chunk + static_cast<std::size_t>(i) * 4u;
+            w[i] = (static_cast<std::uint32_t>(msg[j]) << 24)
+                 | (static_cast<std::uint32_t>(msg[j + 1]) << 16)
+                 | (static_cast<std::uint32_t>(msg[j + 2]) << 8)
+                 | (static_cast<std::uint32_t>(msg[j + 3]));
+        }
+        for (int i = 16; i < 64; ++i) {
+            const std::uint32_t s0 = detail::rotr32(w[i - 15], 7) ^ detail::rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const std::uint32_t s1 = detail::rotr32(w[i - 2], 17) ^ detail::rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+
+        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+        std::uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+
+        for (int i = 0; i < 64; ++i) {
+            const std::uint32_t S1 = detail::rotr32(e, 6) ^ detail::rotr32(e, 11) ^ detail::rotr32(e, 25);
+            const std::uint32_t ch = (e & f) ^ ((~e) & g);
+            const std::uint32_t temp1 = hh + S1 + ch + kK[static_cast<std::size_t>(i)] + w[i];
+            const std::uint32_t S0 = detail::rotr32(a, 2) ^ detail::rotr32(a, 13) ^ detail::rotr32(a, 22);
+            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const std::uint32_t temp2 = S0 + maj;
+
+            hh = g; g = f; f = e; e = d + temp1;
+            d = c; c = b; b = a; a = temp1 + temp2;
+        }
+
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+
+    std::array<std::uint8_t, 32> out{};
+    for (int i = 0; i < 8; ++i) {
+        out[static_cast<std::size_t>(i) * 4 + 0] = static_cast<std::uint8_t>((h[static_cast<std::size_t>(i)] >> 24) & 0xFFu);
+        out[static_cast<std::size_t>(i) * 4 + 1] = static_cast<std::uint8_t>((h[static_cast<std::size_t>(i)] >> 16) & 0xFFu);
+        out[static_cast<std::size_t>(i) * 4 + 2] = static_cast<std::uint8_t>((h[static_cast<std::size_t>(i)] >> 8) & 0xFFu);
+        out[static_cast<std::size_t>(i) * 4 + 3] = static_cast<std::uint8_t>(h[static_cast<std::size_t>(i)] & 0xFFu);
+    }
+    return out;
+}
+
+[[nodiscard]] inline std::string sha256_hex(std::string_view input) {
+    auto d = sha256_bytes(input);
+    return detail::bytes_to_hex(d.data(), d.size());
+}
+
+/**
+ * @brief Computes RFC 2104 HMAC-SHA256 digest (32 raw bytes).
+ */
+[[nodiscard]] inline std::array<std::uint8_t, 32> hmac_sha256_bytes(std::string_view key, std::string_view data) {
+    std::array<std::uint8_t, 64> kblock{};
+    if (key.size() > 64u) {
+        auto kh = sha256_bytes(key);
+        std::memcpy(kblock.data(), kh.data(), kh.size());
+    } else {
+        std::memcpy(kblock.data(), key.data(), key.size());
+    }
+
+    std::string inner;
+    inner.resize(64u + data.size());
+    for (std::size_t i = 0; i < 64u; ++i) inner[i] = static_cast<char>(kblock[i] ^ 0x36u);
+    if (!data.empty()) std::memcpy(inner.data() + 64u, data.data(), data.size());
+    auto ih = sha256_bytes(inner);
+
+    std::string outer;
+    outer.resize(64u + 32u);
+    for (std::size_t i = 0; i < 64u; ++i) outer[i] = static_cast<char>(kblock[i] ^ 0x5cu);
+    std::memcpy(outer.data() + 64u, ih.data(), 32u);
+    return sha256_bytes(outer);
+}
+
+[[nodiscard]] inline std::string hmac_sha256_hex(std::string_view key, std::string_view data) {
+    auto d = hmac_sha256_bytes(key, data);
+    return detail::bytes_to_hex(d.data(), d.size());
+}
+
+/**
+ * @brief Verifies an HMAC-SHA256 hex signature (optionally prefixed with e.g. `"sha256="`) in constant time.
+ */
+[[nodiscard]] inline bool verify_hmac_signature(std::string_view secret,
+                                                std::string_view payload,
+                                                std::string_view provided,
+                                                std::string_view prefix = "sha256=") {
+    if (!prefix.empty() && provided.starts_with(prefix)) {
+        provided.remove_prefix(prefix.size());
+    }
+    const std::string expected = hmac_sha256_hex(secret, payload);
+    return constant_time_equal(expected, provided);
+}
+
+/**
+ * @brief RFC 4648 URL-safe Base64 encoding (without `=` padding).
+ */
+[[nodiscard]] inline std::string base64url_encode(std::string_view input) {
+    static constexpr char kTbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    out.reserve(((input.size() + 2u) / 3u) * 4u);
+    std::size_t i = 0;
+    while (i + 3u <= input.size()) {
+        const std::uint32_t v = (static_cast<std::uint32_t>(static_cast<std::uint8_t>(input[i])) << 16)
+                              | (static_cast<std::uint32_t>(static_cast<std::uint8_t>(input[i + 1])) << 8)
+                              | (static_cast<std::uint32_t>(static_cast<std::uint8_t>(input[i + 2])));
+        out.push_back(kTbl[(v >> 18) & 0x3Fu]);
+        out.push_back(kTbl[(v >> 12) & 0x3Fu]);
+        out.push_back(kTbl[(v >> 6) & 0x3Fu]);
+        out.push_back(kTbl[v & 0x3Fu]);
+        i += 3u;
+    }
+    if (i < input.size()) {
+        const std::size_t rem = input.size() - i;
+        std::uint32_t v = static_cast<std::uint32_t>(static_cast<std::uint8_t>(input[i])) << 16;
+        if (rem == 2u) v |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(input[i + 1])) << 8;
+        out.push_back(kTbl[(v >> 18) & 0x3Fu]);
+        out.push_back(kTbl[(v >> 12) & 0x3Fu]);
+        if (rem == 2u) out.push_back(kTbl[(v >> 6) & 0x3Fu]);
+    }
+    return out;
+}
+
+/**
+ * @brief RFC 4648 URL-safe Base64 decoding (returns `std::nullopt` on invalid characters/length).
+ */
+[[nodiscard]] inline std::optional<std::string> base64url_decode(std::string_view encoded) {
+    auto decode_char = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '-' || c == '+') return 62;
+        if (c == '_' || c == '/') return 63;
+        return -1;
+    };
+    while (!encoded.empty() && encoded.back() == '=') encoded.remove_suffix(1);
+    if ((encoded.size() % 4u) == 1u) return std::nullopt;
+
+    std::string out;
+    out.reserve((encoded.size() * 3u) / 4u);
+    std::uint32_t buf = 0;
+    int bits = 0;
+    for (unsigned char c : encoded) {
+        int v = decode_char(c);
+        if (v < 0) return std::nullopt;
+        buf = (buf << 6) | static_cast<std::uint32_t>(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((buf >> bits) & 0xFFu));
+        }
+    }
+    return out;
+}
+
+/**
+ * @struct JwtClaims
+ * @brief Claims carried by a stateless HS256 JWT (including mandatory purpose-claim isolation).
+ */
+struct JwtClaims {
+    std::string sub{};
+    std::string purpose{};
+    std::string role{};
+    std::int64_t iat{0};
+    std::int64_t exp{0};
+    Json extra{Json::object()};
+};
+
+/**
+ * @class JwtEngine
+ * @brief Pure C++20 HS256 JWT issuer and verifier with purpose-claim isolation and
+ *        ready-to-mount Bearer authentication middleware.
+ */
+class JwtEngine {
+    Secret secret_;
+
+public:
+    explicit JwtEngine(Secret secret) noexcept : secret_(std::move(secret)) {}
+    explicit JwtEngine(std::string secret) noexcept : secret_(std::move(secret)) {}
+
+    [[nodiscard]] std::string issue(JwtClaims claims,
+                                    std::chrono::seconds ttl = std::chrono::hours(1)) const {
+        const std::int64_t now = detail::unix_now_seconds();
+        if (claims.iat == 0) claims.iat = now;
+        if (claims.exp == 0) claims.exp = now + ttl.count();
+
+        static const std::string kHeaderB64 = base64url_encode(R"({"alg":"HS256","typ":"JWT"})");
+        Json payload = claims.extra.is_object() ? claims.extra : Json::object();
+        payload["sub"] = claims.sub;
+        if (!claims.purpose.empty()) payload["purpose"] = claims.purpose;
+        if (!claims.role.empty())    payload["role"] = claims.role;
+        payload["iat"] = claims.iat;
+        payload["exp"] = claims.exp;
+
+        const std::string signing_input = kHeaderB64 + "." + base64url_encode(payload.dump());
+        auto sig_bytes = hmac_sha256_bytes(secret_.expose(), signing_input);
+        std::string sig_b64 = base64url_encode(
+            std::string_view(reinterpret_cast<const char*>(sig_bytes.data()), sig_bytes.size())
+        );
+        return signing_input + "." + sig_b64;
+    }
+
+    [[nodiscard]] std::optional<JwtClaims> verify(std::string_view token,
+                                                  std::string_view expected_purpose = "") const {
+        const auto d1 = token.find('.');
+        if (d1 == std::string_view::npos) return std::nullopt;
+        const auto d2 = token.find('.', d1 + 1);
+        if (d2 == std::string_view::npos || token.find('.', d2 + 1) != std::string_view::npos) return std::nullopt;
+
+        const std::string_view header_b64  = token.substr(0, d1);
+        const std::string_view payload_b64 = token.substr(d1 + 1, d2 - d1 - 1);
+        const std::string_view sig_b64     = token.substr(d2 + 1);
+        const std::string_view signing_in  = token.substr(0, d2);
+
+        // Verify signature in constant time before trusting JSON payload
+        auto expected_sig = hmac_sha256_bytes(secret_.expose(), signing_in);
+        const std::string expected_b64 = base64url_encode(
+            std::string_view(reinterpret_cast<const char*>(expected_sig.data()), expected_sig.size())
+        );
+        if (!constant_time_equal(expected_b64, sig_b64)) return std::nullopt;
+
+        auto hdr_raw = base64url_decode(header_b64);
+        auto pay_raw = base64url_decode(payload_b64);
+        if (!hdr_raw || !pay_raw) return std::nullopt;
+
+        try {
+            auto hdr = Json::parse(*hdr_raw);
+            if (!hdr.is_object() || hdr.value("alg", "") != "HS256") return std::nullopt;
+
+            auto pay = Json::parse(*pay_raw);
+            if (!pay.is_object()) return std::nullopt;
+
+            const std::int64_t exp = pay.value("exp", std::int64_t{0});
+            if (exp <= detail::unix_now_seconds()) return std::nullopt;
+
+            JwtClaims c;
+            c.sub     = pay.value("sub", std::string{});
+            c.purpose = pay.value("purpose", std::string{});
+            c.role    = pay.value("role", std::string{});
+            c.iat     = pay.value("iat", std::int64_t{0});
+            c.exp     = exp;
+            if (!expected_purpose.empty() && c.purpose != expected_purpose) {
+                return std::nullopt;
+            }
+            c.extra = std::move(pay);
+            return c;
+        } catch (...) {
+            return std::nullopt;
+        }
+    }
+
+    /**
+     * @brief Returns Bearer JWT middleware enforcing optional `expected_purpose` and `required_role`.
+     *        Populates `auth_subject`, `auth_role`, and `auth_claims` on `HttpContext`.
+     */
+    [[nodiscard]] web::HandlerFunc bearer_middleware(std::string expected_purpose = "",
+                                                     std::string required_role = "") const {
+        Secret sec = secret_;
+        return [sec = std::move(sec), purpose = std::move(expected_purpose), role = std::move(required_role)](web::HttpContext& c) {
+            auto auth = c.header("Authorization");
+            constexpr std::string_view kPrefix = "Bearer ";
+            if (!auth || auth->size() <= kPrefix.size() || auth->substr(0, kPrefix.size()) != kPrefix) {
+                c.abort_with_error(401, "unauthorized", "missing bearer token");
+                return;
+            }
+            JwtEngine engine(sec);
+            auto claims = engine.verify(auth->substr(kPrefix.size()), purpose);
+            if (!claims) {
+                c.abort_with_error(401, "unauthorized", "invalid or expired token");
+                return;
+            }
+            if (!role.empty() && claims->role != role) {
+                c.abort_with_error(403, "forbidden", "insufficient role");
+                return;
+            }
+            c.set("auth_subject", claims->sub);
+            c.set("auth_role", claims->role);
+            c.set("auth_claims", std::move(*claims));
+            c.next();
+        };
+    }
+};
+
+/**
+ * @class CsrfGuard
+ * @brief Stateless HMAC-signed CSRF token generator and verifier bound to a session ID.
+ */
+class CsrfGuard {
+    Secret secret_;
+
+public:
+    explicit CsrfGuard(Secret secret) noexcept : secret_(std::move(secret)) {}
+    explicit CsrfGuard(std::string secret) noexcept : secret_(std::move(secret)) {}
+
+    [[nodiscard]] std::string generate(std::string_view session_id) const {
+        return hmac_sha256_hex(secret_.expose(), std::string("csrf:") + std::string(session_id));
+    }
+
+    [[nodiscard]] bool verify(std::string_view session_id, std::string_view token) const {
+        if (session_id.empty() || token.empty()) return false;
+        return constant_time_equal(generate(session_id), token);
+    }
+
+    /// Middleware checking `X-CSRF-Token` against cookie `session_cookie` on mutating HTTP verbs.
+    [[nodiscard]] web::HandlerFunc middleware(std::string session_cookie = "sid",
+                                              std::string header_name = "X-CSRF-Token") const {
+        Secret sec = secret_;
+        return [sec = std::move(sec), cookie = std::move(session_cookie), hdr = std::move(header_name)](web::HttpContext& c) {
+            const auto& m = c.method();
+            if (m == "GET" || m == "HEAD" || m == "OPTIONS") {
+                c.next();
+                return;
+            }
+            auto sid = c.cookie(cookie);
+            auto tok = c.header(hdr);
+            CsrfGuard guard(sec);
+            if (!sid || !tok || !guard.verify(*sid, *tok)) {
+                c.abort_with_error(403, "invalid_csrf_token", "missing or invalid CSRF token");
+                return;
+            }
+            c.next();
+        };
+    }
+};
+
+} // namespace goforge::security
+// ---- end goforge/security/crypto.hpp ----
+// ---- begin goforge/event_bus.hpp ----
+
+/**
+ * @file event_bus.hpp
+ * @brief Forge Bus — typed, fiber-backed in-process Pub/Sub event bus built on `gorun::Channel`
+ *        with both synchronous and non-blocking async dispatch plus graceful Lifecycle draining.
+ */
+
+#include <any>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <typeindex>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+
+
+#include "gorun/gorun.hpp"
+
+namespace goforge::bus {
+
+using SubscriptionId = std::uint64_t;
+
+/**
+ * @class EventBus
+ * @brief Cooperative fiber-safe event bus supporting both strongly-typed C++ events (`publish<E>`)
+ *        and string-topic JSON events (`publish_topic`).
+ */
+class EventBus {
+    struct Envelope {
+        std::type_index type{typeid(void)};
+        std::string topic;
+        std::any payload;
+        Json json_payload;
+        bool is_topic{false};
+    };
+
+    struct TypedSub {
+        SubscriptionId id{0};
+        std::function<void(const std::any&)> fn;
+    };
+
+    struct TopicSub {
+        SubscriptionId id{0};
+        std::function<void(const Json&)> fn;
+    };
+
+    std::size_t queue_capacity_{1024};
+    mutable gorun::Mutex sub_mtx_;
+    std::unordered_map<std::type_index, std::vector<TypedSub>> typed_subs_;
+    std::unordered_map<std::string, std::vector<TopicSub>> topic_subs_;
+
+    std::atomic<SubscriptionId> next_sub_id_{1};
+    std::atomic<std::uint64_t> published_{0};
+    std::atomic<std::uint64_t> delivered_{0};
+    std::atomic<std::uint64_t> errors_{0};
+    std::atomic<bool> running_{false};
+
+    std::shared_ptr<gorun::Channel<Envelope>> ch_;
+    gorun::WaitGroup worker_wg_;
+    std::function<void(std::string_view, const std::string&)> on_error_;
+
+    void dispatch_envelope(const Envelope& env) {
+        if (env.is_topic) {
+            std::vector<TopicSub> subs;
+            {
+                std::lock_guard lk(sub_mtx_);
+                if (auto it = topic_subs_.find(env.topic); it != topic_subs_.end()) {
+                    subs = it->second;
+                }
+            }
+            for (const auto& s : subs) {
+                try {
+                    s.fn(env.json_payload);
+                    delivered_.fetch_add(1, std::memory_order_relaxed);
+                } catch (const std::exception& ex) {
+                    errors_.fetch_add(1, std::memory_order_relaxed);
+                    if (on_error_) on_error_(env.topic, ex.what());
+                } catch (...) {
+                    errors_.fetch_add(1, std::memory_order_relaxed);
+                    if (on_error_) on_error_(env.topic, "unknown exception");
+                }
+            }
+            return;
+        }
+
+        std::vector<TypedSub> subs;
+        {
+            std::lock_guard lk(sub_mtx_);
+            if (auto it = typed_subs_.find(env.type); it != typed_subs_.end()) {
+                subs = it->second;
+            }
+        }
+        for (const auto& s : subs) {
+            try {
+                s.fn(env.payload);
+                delivered_.fetch_add(1, std::memory_order_relaxed);
+            } catch (const std::exception& ex) {
+                errors_.fetch_add(1, std::memory_order_relaxed);
+                if (on_error_) on_error_(env.type.name(), ex.what());
+            } catch (...) {
+                errors_.fetch_add(1, std::memory_order_relaxed);
+                if (on_error_) on_error_(env.type.name(), "unknown exception");
+            }
+        }
+    }
+
+public:
+    explicit EventBus(std::size_t queue_capacity = 1024)
+        : queue_capacity_(queue_capacity > 0 ? queue_capacity : 64) {}
+
+    ~EventBus() {
+        stop();
+    }
+
+    EventBus(const EventBus&) = delete;
+    EventBus& operator=(const EventBus&) = delete;
+
+    void set_error_handler(std::function<void(std::string_view, const std::string&)> cb) {
+        on_error_ = std::move(cb);
+    }
+
+    /// Starts the background fiber dispatcher (idempotent).
+    void start() {
+        bool expected = false;
+        if (!running_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+            return;
+        }
+        ch_ = std::make_shared<gorun::Channel<Envelope>>(queue_capacity_);
+        auto local_ch = ch_;
+        worker_wg_.add(1);
+        gorun::go([this, local_ch]() {
+            GORUN_DEFER { worker_wg_.done(); };
+            while (auto env = local_ch->recv()) {
+                dispatch_envelope(*env);
+            }
+        });
+    }
+
+    /// Closes the event channel and waits until every queued event has been delivered cleanly.
+    void stop() {
+        bool expected = true;
+        if (!running_.compare_exchange_strong(expected, false, std::memory_order_acq_rel)) {
+            return;
+        }
+        if (ch_) ch_->close();
+        worker_wg_.wait();
+        ch_.reset();
+    }
+
+    void attach_lifecycle(Lifecycle& lc, std::string hook_name = "event-bus") {
+        lc.append({
+            .name = std::move(hook_name),
+            .on_start = [this](gorun::Context) { start(); },
+            .on_stop  = [this](gorun::Context) { stop(); }
+        });
+    }
+
+    template <typename Event>
+    SubscriptionId subscribe(std::function<void(const Event&)> handler) {
+        const SubscriptionId id = next_sub_id_.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard lk(sub_mtx_);
+        typed_subs_[std::type_index(typeid(Event))].push_back(TypedSub{
+            id,
+            [fn = std::move(handler)](const std::any& a) {
+                fn(std::any_cast<const Event&>(a));
+            }
+        });
+        return id;
+    }
+
+    SubscriptionId subscribe_topic(std::string topic, std::function<void(const Json&)> handler) {
+        const SubscriptionId id = next_sub_id_.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard lk(sub_mtx_);
+        topic_subs_[std::move(topic)].push_back(TopicSub{id, std::move(handler)});
+        return id;
+    }
+
+    bool unsubscribe(SubscriptionId id) {
+        std::lock_guard lk(sub_mtx_);
+        bool removed = false;
+        for (auto& [_, vec] : typed_subs_) {
+            auto old_sz = vec.size();
+            std::erase_if(vec, [id](const TypedSub& s) { return s.id == id; });
+            if (vec.size() != old_sz) removed = true;
+        }
+        for (auto& [_, vec] : topic_subs_) {
+            auto old_sz = vec.size();
+            std::erase_if(vec, [id](const TopicSub& s) { return s.id == id; });
+            if (vec.size() != old_sz) removed = true;
+        }
+        return removed;
+    }
+
+    /// Publishes a typed event asynchronously (if started) or inline synchronously (if not started).
+    template <typename Event>
+    void publish(Event ev) {
+        published_.fetch_add(1, std::memory_order_relaxed);
+        Envelope env;
+        env.type = std::type_index(typeid(Event));
+        env.payload = std::move(ev);
+        env.is_topic = false;
+        if (running_.load(std::memory_order_acquire) && ch_) {
+            ch_->send(std::move(env));
+        } else {
+            dispatch_envelope(env);
+        }
+    }
+
+    /// Publishes a typed event synchronously on the caller's green routine.
+    template <typename Event>
+    void publish_sync(const Event& ev) {
+        published_.fetch_add(1, std::memory_order_relaxed);
+        Envelope env;
+        env.type = std::type_index(typeid(Event));
+        env.payload = ev;
+        env.is_topic = false;
+        dispatch_envelope(env);
+    }
+
+    /// Publishes a JSON payload to a string topic.
+    void publish_topic(std::string topic, Json payload) {
+        published_.fetch_add(1, std::memory_order_relaxed);
+        Envelope env;
+        env.topic = std::move(topic);
+        env.json_payload = std::move(payload);
+        env.is_topic = true;
+        if (running_.load(std::memory_order_acquire) && ch_) {
+            ch_->send(std::move(env));
+        } else {
+            dispatch_envelope(env);
+        }
+    }
+
+    [[nodiscard]] std::uint64_t published_count() const noexcept { return published_.load(std::memory_order_relaxed); }
+    [[nodiscard]] std::uint64_t delivered_count() const noexcept { return delivered_.load(std::memory_order_relaxed); }
+    [[nodiscard]] std::uint64_t error_count() const noexcept { return errors_.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool is_running() const noexcept { return running_.load(std::memory_order_acquire); }
+
+    [[nodiscard]] std::size_t subscriber_count() const {
+        std::lock_guard lk(sub_mtx_);
+        std::size_t total = 0;
+        for (const auto& [_, vec] : typed_subs_) total += vec.size();
+        for (const auto& [_, vec] : topic_subs_) total += vec.size();
+        return total;
+    }
+};
+
+} // namespace goforge::bus
+// ---- end goforge/event_bus.hpp ----
+// ---- begin goforge/cache.hpp ----
+
+/**
+ * @file cache.hpp
+ * @brief Forge Cache — cooperative fiber-safe O(1) LRU + TTL in-memory cache with
+ *        cache-aside `get_or_set()`, expiration purging, and hit-rate metrics.
+ */
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <list>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <utility>
+
+
+#include "gorun/gorun.hpp"
+
+namespace goforge::cache {
+
+struct CacheConfig {
+    std::size_t max_entries{4096};
+    std::chrono::milliseconds default_ttl{std::chrono::minutes(5)};
+};
+
+/**
+ * @class MemoryCache
+ * @brief Thread- and fiber-safe O(1) LRU cache with per-entry steady-clock TTL.
+ */
+template <typename Key, typename Value>
+class MemoryCache {
+    struct Entry {
+        Key key;
+        Value value;
+        std::chrono::steady_clock::time_point expires_at;
+        bool has_ttl{false};
+    };
+
+    using ListType = std::list<Entry>;
+    using ListIter = typename ListType::iterator;
+
+    CacheConfig cfg_;
+    mutable gorun::Mutex mtx_;
+    ListType lru_;
+    std::unordered_map<Key, ListIter> index_;
+
+    std::atomic<std::uint64_t> hits_{0};
+    std::atomic<std::uint64_t> misses_{0};
+    std::atomic<std::uint64_t> evictions_{0};
+
+    static bool is_expired(const Entry& e, std::chrono::steady_clock::time_point now) noexcept {
+        return e.has_ttl && now >= e.expires_at;
+    }
+
+public:
+    explicit MemoryCache(CacheConfig cfg = {})
+        : cfg_(std::move(cfg)) {
+        if (cfg_.max_entries == 0) cfg_.max_entries = 1;
+    }
+
+    void put(const Key& key,
+             Value value,
+             std::optional<std::chrono::milliseconds> ttl = std::nullopt) {
+        const auto effective_ttl = ttl.value_or(cfg_.default_ttl);
+        const bool has_ttl = effective_ttl.count() > 0;
+        const auto exp = has_ttl
+            ? (std::chrono::steady_clock::now() + effective_ttl)
+            : std::chrono::steady_clock::time_point{};
+
+        std::lock_guard lk(mtx_);
+        auto it = index_.find(key);
+        if (it != index_.end()) {
+            it->second->value = std::move(value);
+            it->second->expires_at = exp;
+            it->second->has_ttl = has_ttl;
+            lru_.splice(lru_.begin(), lru_, it->second);
+            return;
+        }
+
+        if (index_.size() >= cfg_.max_entries && !lru_.empty()) {
+            auto& back = lru_.back();
+            index_.erase(back.key);
+            lru_.pop_back();
+            evictions_.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        lru_.push_front(Entry{key, std::move(value), exp, has_ttl});
+        index_.emplace(key, lru_.begin());
+    }
+
+    [[nodiscard]] std::optional<Value> get(const Key& key) {
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard lk(mtx_);
+        auto it = index_.find(key);
+        if (it == index_.end()) {
+            misses_.fetch_add(1, std::memory_order_relaxed);
+            return std::nullopt;
+        }
+        if (is_expired(*it->second, now)) {
+            lru_.erase(it->second);
+            index_.erase(it);
+            misses_.fetch_add(1, std::memory_order_relaxed);
+            return std::nullopt;
+        }
+        lru_.splice(lru_.begin(), lru_, it->second);
+        hits_.fetch_add(1, std::memory_order_relaxed);
+        return it->second->value;
+    }
+
+    /// Cache-aside helper: returns cached value on hit, otherwise computes via `loader()`, stores, and returns it.
+    template <typename LoaderFn>
+    Value get_or_set(const Key& key,
+                     LoaderFn&& loader,
+                     std::optional<std::chrono::milliseconds> ttl = std::nullopt) {
+        if (auto found = get(key)) {
+            return std::move(*found);
+        }
+        Value val = loader();
+        put(key, val, ttl);
+        return val;
+    }
+
+    bool erase(const Key& key) {
+        std::lock_guard lk(mtx_);
+        auto it = index_.find(key);
+        if (it == index_.end()) return false;
+        lru_.erase(it->second);
+        index_.erase(it);
+        return true;
+    }
+
+    void clear() {
+        std::lock_guard lk(mtx_);
+        index_.clear();
+        lru_.clear();
+    }
+
+    std::size_t purge_expired() {
+        const auto now = std::chrono::steady_clock::now();
+        std::size_t removed = 0;
+        std::lock_guard lk(mtx_);
+        for (auto it = lru_.begin(); it != lru_.end(); ) {
+            if (is_expired(*it, now)) {
+                index_.erase(it->key);
+                it = lru_.erase(it);
+                ++removed;
+            } else {
+                ++it;
+            }
+        }
+        return removed;
+    }
+
+    [[nodiscard]] std::size_t size() const {
+        std::lock_guard lk(mtx_);
+        return index_.size();
+    }
+
+    [[nodiscard]] std::uint64_t hits() const noexcept { return hits_.load(std::memory_order_relaxed); }
+    [[nodiscard]] std::uint64_t misses() const noexcept { return misses_.load(std::memory_order_relaxed); }
+    [[nodiscard]] std::uint64_t evictions() const noexcept { return evictions_.load(std::memory_order_relaxed); }
+
+    [[nodiscard]] double hit_rate() const noexcept {
+        const auto h = hits();
+        const auto tot = h + misses();
+        return tot == 0 ? 0.0 : (static_cast<double>(h) / static_cast<double>(tot));
+    }
+};
+
+using JsonCache   = MemoryCache<std::string, Json>;
+using StringCache = MemoryCache<std::string, std::string>;
+
+} // namespace goforge::cache
+// ---- end goforge/cache.hpp ----
+// ---- begin goforge/scheduler.hpp ----
+
+/**
+ * @file scheduler.hpp
+ * @brief Forge Scheduler — cooperative periodic background job runner built on `gorun::select`
+ *        with panic isolation, execution metrics, and sub-millisecond graceful Lifecycle cancellation.
+ */
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+
+#include "gorun/gorun.hpp"
+
+namespace goforge::sched {
+
+struct JobStats {
+    std::string name;
+    std::uint64_t runs{0};
+    std::uint64_t failures{0};
+    std::int64_t last_duration_us{0};
+};
+
+/**
+ * @class Scheduler
+ * @brief Runs named periodic jobs in lightweight `gorun` green routines with clean teardown.
+ */
+class Scheduler {
+    struct Job {
+        std::string name;
+        std::chrono::milliseconds interval{std::chrono::seconds(60)};
+        bool run_immediately{false};
+        std::function<void(gorun::Context)> fn;
+        std::atomic<std::uint64_t> runs{0};
+        std::atomic<std::uint64_t> failures{0};
+        std::atomic<std::int64_t> last_duration_us{0};
+    };
+
+    mutable gorun::Mutex mtx_;
+    std::vector<std::shared_ptr<Job>> jobs_;
+    std::atomic<bool> running_{false};
+    gorun::Context ctx_{gorun::background()};
+    gorun::CancelFunc cancel_{};
+    gorun::WaitGroup wg_;
+    std::function<void(std::string_view, const std::string&)> on_error_;
+
+    void execute_once(const std::shared_ptr<Job>& job, gorun::Context ctx) {
+        const auto t0 = std::chrono::steady_clock::now();
+        try {
+            if (job->fn) job->fn(ctx);
+        } catch (const std::exception& ex) {
+            job->failures.fetch_add(1, std::memory_order_relaxed);
+            if (on_error_) on_error_(job->name, ex.what());
+        } catch (...) {
+            job->failures.fetch_add(1, std::memory_order_relaxed);
+            if (on_error_) on_error_(job->name, "unknown exception");
+        }
+        const auto dt = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - t0
+        ).count();
+        job->last_duration_us.store(dt, std::memory_order_relaxed);
+        job->runs.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void spawn_job(std::shared_ptr<Job> job, gorun::Context ctx) {
+        wg_.add(1);
+        gorun::go([this, job = std::move(job), ctx]() {
+            GORUN_DEFER { wg_.done(); };
+            if (job->run_immediately && !ctx.is_canceled()) {
+                execute_once(job, ctx);
+            }
+            while (!ctx.is_canceled()) {
+                bool fired = false;
+                gorun::select(
+                    gorun::on_timeout(job->interval, [&]() { fired = true; }),
+                    ctx.on_done([&]() { fired = false; })
+                );
+                if (!fired || ctx.is_canceled()) break;
+                execute_once(job, ctx);
+            }
+        });
+    }
+
+public:
+    Scheduler() = default;
+    ~Scheduler() { stop(); }
+
+    Scheduler(const Scheduler&) = delete;
+    Scheduler& operator=(const Scheduler&) = delete;
+
+    void set_error_handler(std::function<void(std::string_view, const std::string&)> cb) {
+        on_error_ = std::move(cb);
+    }
+
+    /// Registers a periodic job. If the scheduler is already running, spawns it immediately.
+    void every(std::chrono::milliseconds interval,
+               std::string name,
+               std::function<void(gorun::Context)> fn,
+               bool run_immediately = false) {
+        auto job = std::make_shared<Job>();
+        job->name = std::move(name);
+        job->interval = interval.count() > 0 ? interval : std::chrono::milliseconds(1);
+        job->run_immediately = run_immediately;
+        job->fn = std::move(fn);
+
+        bool spawn_now = false;
+        gorun::Context cur_ctx;
+        {
+            std::lock_guard lk(mtx_);
+            jobs_.push_back(job);
+            if (running_.load(std::memory_order_acquire)) {
+                spawn_now = true;
+                cur_ctx = ctx_;
+            }
+        }
+        if (spawn_now) {
+            spawn_job(std::move(job), std::move(cur_ctx));
+        }
+    }
+
+    void start(gorun::Context parent_ctx = gorun::background()) {
+        bool expected = false;
+        if (!running_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+            return;
+        }
+        std::vector<std::shared_ptr<Job>> snapshot;
+        {
+            std::lock_guard lk(mtx_);
+            auto [c, cancel] = gorun::with_cancel(std::move(parent_ctx));
+            ctx_ = std::move(c);
+            cancel_ = std::move(cancel);
+            snapshot = jobs_;
+        }
+        for (auto& job : snapshot) {
+            spawn_job(job, ctx_);
+        }
+    }
+
+    void stop() {
+        bool expected = true;
+        if (!running_.compare_exchange_strong(expected, false, std::memory_order_acq_rel)) {
+            return;
+        }
+        gorun::CancelFunc cancel_fn;
+        {
+            std::lock_guard lk(mtx_);
+            cancel_fn = cancel_;
+        }
+        if (cancel_fn) cancel_fn();
+        wg_.wait();
+    }
+
+    void attach_lifecycle(Lifecycle& lc, std::string hook_name = "scheduler") {
+        lc.append({
+            .name = std::move(hook_name),
+            .on_start = [this](gorun::Context) { start(gorun::background()); },
+            .on_stop  = [this](gorun::Context) { stop(); }
+        });
+    }
+
+    [[nodiscard]] std::vector<JobStats> stats() const {
+        std::lock_guard lk(mtx_);
+        std::vector<JobStats> out;
+        out.reserve(jobs_.size());
+        for (const auto& j : jobs_) {
+            out.push_back(JobStats{
+                .name = j->name,
+                .runs = j->runs.load(std::memory_order_relaxed),
+                .failures = j->failures.load(std::memory_order_relaxed),
+                .last_duration_us = j->last_duration_us.load(std::memory_order_relaxed)
+            });
+        }
+        return out;
+    }
+
+    [[nodiscard]] bool is_running() const noexcept { return running_.load(std::memory_order_acquire); }
+};
+
+} // namespace goforge::sched
+// ---- end goforge/scheduler.hpp ----
 // ---- begin goforge/obs/logger.hpp ----
 
 /**
  * @file logger.hpp
  * @brief Non-OS-blocking structured JSON logger (`StructuredLogger`) with RFC-8259 string escaping,
- *        UTC timestamps, log-level filtering, and built-in Gin-style access log middleware.
+ *        UTC timestamps, log-level filtering, and built-in Forge Router access log middleware.
  */
 
 #include <atomic>
@@ -6634,7 +9871,7 @@ public:
         log(LogLevel::Error, msg, fields);
     }
 
-    /// Returns a Gin-style access logging middleware writing structured JSON lines for each HTTP request.
+    /// Returns a Forge Router access logging middleware writing structured JSON lines for each HTTP request.
     [[nodiscard]] web::HandlerFunc access_log_middleware() {
         return web::middleware::request_logger([this](const web::middleware::RequestLogEntry& e) {
             std::string status_str = std::to_string(e.status);
@@ -6823,7 +10060,7 @@ public:
         return oss.str();
     }
 
-    /// Returns a Gin-style middleware recording every HTTP request's status and latency.
+    /// Returns a Onion-model middleware recording every HTTP request's status and latency.
     [[nodiscard]] web::HandlerFunc middleware() {
         return [this](web::HttpContext& c) {
             in_flight_.fetch_add(1, std::memory_order_relaxed);
@@ -7108,7 +10345,26 @@ class HttpServer {
                 resp = HttpResponse::error(500, "internal_server_error");
             }
 
-            // 4. Write serialized HTTP/1.1 response (zero-timer fast path!)
+            // 4. Write serialized HTTP/1.1 response (streaming / SSE or buffered fast path)
+            if (resp.stream_fn) {
+                std::string head = resp.serialize_headers_only();
+                auto wr = sock.write_all(head, config_.write_timeout);
+                if (wr.ok() && static_cast<std::size_t>(wr.bytes) == head.size()) {
+                    StreamWriter writer([&](std::string_view chunk) -> bool {
+                        if (stopping_.load(std::memory_order_acquire) || server_ctx_.is_canceled()) {
+                            return false;
+                        }
+                        auto r = sock.write_all(chunk, config_.write_timeout);
+                        return r.ok() && static_cast<std::size_t>(r.bytes) == chunk.size();
+                    });
+                    try {
+                        resp.stream_fn(writer, server_ctx_);
+                    } catch (...) {
+                    }
+                }
+                break;
+            }
+
             std::string wire = resp.serialize(keep_alive);
             auto wr = sock.write_all(wire, config_.write_timeout);
             if (!wr.ok() || static_cast<std::size_t>(wr.bytes) != wire.size()) {
@@ -7236,7 +10492,7 @@ public:
         listener_.reset();
     }
 
-    /// Registers `start()` / `stop()` hooks on a `goforge::Lifecycle` for Uber Fx-style App integration.
+    /// Registers `start()` / `stop()` hooks on a `goforge::Lifecycle` for Modular App integration.
     void attach_lifecycle(Lifecycle& lc, std::string hook_name = "http-server") {
         lc.append({
             .name = std::move(hook_name),
@@ -7260,6 +10516,389 @@ public:
 
 } // namespace goforge::http
 // ---- end goforge/http/http_server.hpp ----
+// ---- begin goforge/http/http_client.hpp ----
+
+/**
+ * @file http_client.hpp
+ * @brief Native non-blocking HTTP/1.1 client built directly on `gorun::net::TcpStream`
+ *        (Windows IOCP / Linux epoll / macOS kqueue — zero Asio, zero libcurl).
+ *        Supports `Content-Length`, `Transfer-Encoding: chunked`, DNS resolution, and
+ *        cooperative `gorun::Context` timeouts.
+ */
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <sys/socket.h>
+#endif
+
+
+
+#include "gorun/gorun.hpp"
+
+namespace goforge::http {
+
+struct ParsedUrl {
+    std::string scheme{"http"};
+    std::string host{};
+    std::uint16_t port{80};
+    std::string target{"/"};
+};
+
+/**
+ * @brief Parses an `http://host[:port][/path[?query]]` URL.
+ */
+[[nodiscard]] inline std::optional<ParsedUrl> parse_http_url(std::string_view url) {
+    ParsedUrl out;
+    if (url.starts_with("http://")) {
+        out.scheme = "http";
+        out.port = 80;
+        url.remove_prefix(7);
+    } else if (url.starts_with("https://")) {
+        out.scheme = "https";
+        out.port = 443;
+        url.remove_prefix(8);
+    } else {
+        return std::nullopt;
+    }
+
+    auto slash = url.find('/');
+    std::string_view authority = (slash == std::string_view::npos) ? url : url.substr(0, slash);
+    out.target = (slash == std::string_view::npos) ? "/" : std::string(url.substr(slash));
+    if (authority.empty()) return std::nullopt;
+
+    auto colon = authority.rfind(':');
+    if (colon != std::string_view::npos) {
+        out.host = std::string(authority.substr(0, colon));
+        std::string_view port_sv = authority.substr(colon + 1);
+        std::uint16_t p = 0;
+        auto [ptr, ec] = std::from_chars(port_sv.data(), port_sv.data() + port_sv.size(), p);
+        if (ec != std::errc{} || ptr != port_sv.data() + port_sv.size() || p == 0) return std::nullopt;
+        out.port = p;
+    } else {
+        out.host = std::string(authority);
+    }
+    if (out.host.empty()) return std::nullopt;
+    return out;
+}
+
+struct HttpClientConfig {
+    std::chrono::milliseconds connect_timeout{std::chrono::seconds(5)};
+    std::chrono::milliseconds read_timeout{std::chrono::seconds(15)};
+    std::chrono::milliseconds write_timeout{std::chrono::seconds(15)};
+    std::size_t max_header_bytes{32 * 1024};
+    std::size_t max_body_bytes{16 * 1024 * 1024};
+    std::string user_agent{"goforge-http-client/0.8"};
+};
+
+struct ClientRequest {
+    std::string method{"GET"};
+    std::string url{};
+    HeaderMap headers{};
+    std::string body{};
+};
+
+struct ClientResponse {
+    int status{0};
+    std::string status_text{};
+    HeaderMap headers{};
+    std::string body{};
+
+    [[nodiscard]] bool ok() const noexcept { return status >= 200 && status < 300; }
+    [[nodiscard]] Json json() const { return Json::parse(body); }
+};
+
+namespace client_detail {
+
+inline std::string resolve_ipv4(std::string_view host) {
+    if (host == "localhost") return "127.0.0.1";
+    in_addr addr{};
+    std::string host_str(host);
+    if (::inet_pton(AF_INET, host_str.c_str(), &addr) == 1) {
+        return host_str;
+    }
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    if (::getaddrinfo(host_str.c_str(), nullptr, &hints, &res) == 0 && res != nullptr) {
+        char ip[INET_ADDRSTRLEN]{};
+        auto* sin = reinterpret_cast<sockaddr_in*>(res->ai_addr);
+        const char* p = ::inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
+        ::freeaddrinfo(res);
+        if (p) return std::string(p);
+    }
+    throw std::runtime_error("HttpClient: failed to resolve IPv4 host '" + host_str + "'");
+}
+
+inline std::optional<std::string> decode_chunked_body(std::string_view raw, bool& complete) {
+    complete = false;
+    std::string decoded;
+    std::size_t pos = 0;
+    while (pos < raw.size()) {
+        auto crlf = raw.find("\r\n", pos);
+        if (crlf == std::string_view::npos) return std::nullopt;
+        std::string_view size_sv = raw.substr(pos, crlf - pos);
+        if (auto semi = size_sv.find(';'); semi != std::string_view::npos) {
+            size_sv = size_sv.substr(0, semi);
+        }
+        size_sv = detail::trim_ows(size_sv);
+        std::size_t chunk_len = 0;
+        auto [ptr, ec] = std::from_chars(size_sv.data(), size_sv.data() + size_sv.size(), chunk_len, 16);
+        if (ec != std::errc{} || ptr != size_sv.data() + size_sv.size()) {
+            throw std::runtime_error("HttpClient: malformed chunked encoding size");
+        }
+        pos = crlf + 2;
+        if (chunk_len == 0) {
+            if (pos + 2 <= raw.size() && raw.substr(pos, 2) == "\r\n") {
+                complete = true;
+                return decoded;
+            }
+            // Wait for trailing CRLF after 0-length chunk
+            return std::nullopt;
+        }
+        if (pos + chunk_len + 2 > raw.size()) return std::nullopt;
+        decoded.append(raw.data() + pos, chunk_len);
+        pos += chunk_len + 2;
+    }
+    return std::nullopt;
+}
+
+} // namespace client_detail
+
+/**
+ * @class HttpClient
+ * @brief Native fiber-friendly HTTP/1.1 client running directly on `gorun::net::TcpStream`.
+ */
+class HttpClient {
+    HttpClientConfig cfg_;
+
+public:
+    explicit HttpClient(HttpClientConfig cfg = {}) : cfg_(std::move(cfg)) {}
+
+    [[nodiscard]] ClientResponse send(const ClientRequest& req,
+                                      gorun::Context ctx = gorun::background()) const {
+        auto parsed = parse_http_url(req.url);
+        if (!parsed) {
+            throw std::invalid_argument("HttpClient: invalid URL: " + req.url);
+        }
+        if (parsed->scheme != "http") {
+            throw std::invalid_argument("HttpClient: only plain http:// is supported natively (use TLS proxy for https://)");
+        }
+
+        const std::string ip = client_detail::resolve_ipv4(parsed->host);
+        auto [conn_ctx, cancel_conn] = gorun::with_timeout(ctx, cfg_.connect_timeout);
+        GORUN_DEFER { cancel_conn(); };
+
+        gorun::net::TcpStream sock = gorun::net::TcpStream::connect(ip, parsed->port, conn_ctx);
+        GORUN_DEFER { sock.close(); };
+
+        // 1. Serialize HTTP/1.1 request
+        std::string wire;
+        wire.reserve(256 + req.body.size());
+        wire += req.method;
+        wire += ' ';
+        wire += parsed->target;
+        wire += " HTTP/1.1\r\n";
+
+        bool has_host = false, has_cl = false, has_conn = false, has_ua = false;
+        req.headers.for_each([&](const std::string& k, const std::string& v) {
+            auto low = detail::to_lower_ascii(k);
+            if (low == "host") has_host = true;
+            if (low == "content-length") has_cl = true;
+            if (low == "connection") has_conn = true;
+            if (low == "user-agent") has_ua = true;
+            wire += k; wire += ": "; wire += v; wire += "\r\n";
+        });
+        if (!has_host) {
+            wire += "Host: ";
+            wire += parsed->host;
+            if (parsed->port != 80) { wire += ':'; wire += std::to_string(parsed->port); }
+            wire += "\r\n";
+        }
+        if (!has_ua && !cfg_.user_agent.empty()) {
+            wire += "User-Agent: "; wire += cfg_.user_agent; wire += "\r\n";
+        }
+        if (!has_cl && (!req.body.empty() || req.method == "POST" || req.method == "PUT" || req.method == "PATCH")) {
+            wire += "Content-Length: "; wire += std::to_string(req.body.size()); wire += "\r\n";
+        }
+        if (!has_conn) {
+            wire += "Connection: close\r\n";
+        }
+        wire += "\r\n";
+        wire += req.body;
+
+        auto wr = sock.write_all(wire, cfg_.write_timeout);
+        if (!wr.ok() || static_cast<std::size_t>(wr.bytes) != wire.size()) {
+            throw std::runtime_error("HttpClient: failed to write HTTP request");
+        }
+
+        // 2. Read response headers
+        std::string buf;
+        buf.reserve(4096);
+        char chunk[4096];
+        std::size_t header_end = std::string::npos;
+        while (header_end == std::string::npos) {
+            auto r = sock.read(chunk, sizeof(chunk), cfg_.read_timeout);
+            if (!r.ok() || r.bytes <= 0) {
+                throw std::runtime_error("HttpClient: connection closed before response headers completed");
+            }
+            buf.append(chunk, static_cast<std::size_t>(r.bytes));
+            header_end = buf.find("\r\n\r\n");
+            if (header_end == std::string::npos && buf.size() > cfg_.max_header_bytes) {
+                throw std::runtime_error("HttpClient: response headers exceed max_header_bytes");
+            }
+        }
+
+        // 3. Parse status line & headers
+        ClientResponse resp;
+        std::string_view hdr_block(buf.data(), header_end);
+        auto first_nl = hdr_block.find("\r\n");
+        std::string_view status_line = (first_nl == std::string_view::npos) ? hdr_block : hdr_block.substr(0, first_nl);
+
+        auto sp1 = status_line.find(' ');
+        if (sp1 == std::string_view::npos) throw std::runtime_error("HttpClient: malformed HTTP status line");
+        auto sp2 = status_line.find(' ', sp1 + 1);
+        std::string_view code_sv = (sp2 == std::string_view::npos)
+            ? status_line.substr(sp1 + 1)
+            : status_line.substr(sp1 + 1, sp2 - sp1 - 1);
+        auto [cptr, cec] = std::from_chars(code_sv.data(), code_sv.data() + code_sv.size(), resp.status);
+        if (cec != std::errc{} || cptr != code_sv.data() + code_sv.size()) {
+            throw std::runtime_error("HttpClient: invalid HTTP status code");
+        }
+        if (sp2 != std::string_view::npos) resp.status_text = std::string(status_line.substr(sp2 + 1));
+
+        std::optional<std::size_t> content_length;
+        bool is_chunked = false;
+
+        if (first_nl != std::string_view::npos) {
+            std::size_t pos = first_nl + 2;
+            while (pos < hdr_block.size()) {
+                auto nl = hdr_block.find("\r\n", pos);
+                std::string_view line = (nl == std::string_view::npos) ? hdr_block.substr(pos) : hdr_block.substr(pos, nl - pos);
+                pos = (nl == std::string_view::npos) ? hdr_block.size() : nl + 2;
+                auto colon = line.find(':');
+                if (colon == std::string_view::npos) continue;
+                auto k = detail::trim_ows(line.substr(0, colon));
+                auto v = detail::trim_ows(line.substr(colon + 1));
+                resp.headers.set(k, std::string(v));
+                auto low = detail::to_lower_ascii(k);
+                if (low == "content-length") {
+                    std::size_t cl = 0;
+                    auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), cl);
+                    if (ec == std::errc{} && p == v.data() + v.size()) content_length = cl;
+                } else if (low == "transfer-encoding" && detail::to_lower_ascii(v).find("chunked") != std::string::npos) {
+                    is_chunked = true;
+                }
+            }
+        }
+
+        // 4. Read body (Content-Length / chunked / read-until-EOF)
+        std::string body_raw = buf.substr(header_end + 4);
+        if (resp.status == 204 || resp.status == 304 || req.method == "HEAD") {
+            resp.body.clear();
+            return resp;
+        }
+
+        if (is_chunked) {
+            bool done = false;
+            while (!done) {
+                if (auto dec = client_detail::decode_chunked_body(body_raw, done); done && dec) {
+                    resp.body = std::move(*dec);
+                    return resp;
+                }
+                if (body_raw.size() > cfg_.max_body_bytes) {
+                    throw std::runtime_error("HttpClient: chunked response exceeds max_body_bytes");
+                }
+                auto r = sock.read(chunk, sizeof(chunk), cfg_.read_timeout);
+                if (!r.ok() || r.bytes <= 0) break;
+                body_raw.append(chunk, static_cast<std::size_t>(r.bytes));
+            }
+            throw std::runtime_error("HttpClient: truncated chunked response");
+        }
+
+        if (content_length) {
+            if (*content_length > cfg_.max_body_bytes) {
+                throw std::runtime_error("HttpClient: response exceeds max_body_bytes");
+            }
+            while (body_raw.size() < *content_length) {
+                auto r = sock.read(chunk, sizeof(chunk), cfg_.read_timeout);
+                if (!r.ok() || r.bytes <= 0) break;
+                body_raw.append(chunk, static_cast<std::size_t>(r.bytes));
+            }
+            if (body_raw.size() > *content_length) body_raw.resize(*content_length);
+            resp.body = std::move(body_raw);
+            return resp;
+        }
+
+        // Connection: close read-until-EOF (also works cleanly for SSE capture!)
+        while (body_raw.size() <= cfg_.max_body_bytes) {
+            auto r = sock.read(chunk, sizeof(chunk), cfg_.read_timeout);
+            if (!r.ok() || r.bytes <= 0) break;
+            body_raw.append(chunk, static_cast<std::size_t>(r.bytes));
+        }
+        resp.body = std::move(body_raw);
+        return resp;
+    }
+
+    [[nodiscard]] ClientResponse get(std::string url,
+                                     HeaderMap headers = {},
+                                     gorun::Context ctx = gorun::background()) const {
+        return send(ClientRequest{.method = "GET", .url = std::move(url), .headers = std::move(headers)}, std::move(ctx));
+    }
+
+    [[nodiscard]] ClientResponse post(std::string url,
+                                      std::string body,
+                                      std::string content_type = "application/json; charset=utf-8",
+                                      HeaderMap headers = {},
+                                      gorun::Context ctx = gorun::background()) const {
+        if (!content_type.empty() && !headers.contains("Content-Type")) {
+            headers.set("Content-Type", std::move(content_type));
+        }
+        return send(ClientRequest{.method = "POST", .url = std::move(url), .headers = std::move(headers), .body = std::move(body)}, std::move(ctx));
+    }
+
+    [[nodiscard]] ClientResponse post_json(std::string url,
+                                           const Json& payload,
+                                           HeaderMap headers = {},
+                                           gorun::Context ctx = gorun::background()) const {
+        return post(std::move(url), payload.dump(), "application/json; charset=utf-8", std::move(headers), std::move(ctx));
+    }
+
+    [[nodiscard]] ClientResponse put_json(std::string url,
+                                          const Json& payload,
+                                          HeaderMap headers = {},
+                                          gorun::Context ctx = gorun::background()) const {
+        headers.set("Content-Type", "application/json; charset=utf-8");
+        return send(ClientRequest{.method = "PUT", .url = std::move(url), .headers = std::move(headers), .body = payload.dump()}, std::move(ctx));
+    }
+
+    [[nodiscard]] ClientResponse del(std::string url,
+                                     HeaderMap headers = {},
+                                     gorun::Context ctx = gorun::background()) const {
+        return send(ClientRequest{.method = "DELETE", .url = std::move(url), .headers = std::move(headers)}, std::move(ctx));
+    }
+};
+
+} // namespace goforge::http
+// ---- end goforge/http/http_client.hpp ----
 #endif
 
 // ---- begin goforge/web_app.hpp ----
@@ -7280,6 +10919,13 @@ public:
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+
+
+
+
+
+
 
 
 
@@ -7448,8 +11094,12 @@ class WebApp {
         WebAppConfig config;
         AppBuilder builder;
         std::shared_ptr<web::Router> router;
+        std::shared_ptr<openapi::OpenApiBuilder> openapi_builder;
         std::shared_ptr<blade::BladeEngine> blade_engine;
         std::shared_ptr<live::LiveEngine> live_engine;
+        std::shared_ptr<bus::EventBus> event_bus;
+        std::shared_ptr<cache::JsonCache> json_cache;
+        std::shared_ptr<sched::Scheduler> scheduler;
         std::shared_ptr<obs::StructuredLogger> logger;
         std::shared_ptr<obs::MetricsRegistry> metrics;
         std::shared_ptr<obs::HealthRegistry> health;
@@ -7460,8 +11110,12 @@ class WebApp {
         explicit State(WebAppConfig cfg)
             : config(std::move(cfg))
             , router(std::make_shared<web::Router>())
+            , openapi_builder(std::make_shared<openapi::OpenApiBuilder>())
             , blade_engine(std::make_shared<blade::BladeEngine>())
             , live_engine(std::make_shared<live::LiveEngine>())
+            , event_bus(std::make_shared<bus::EventBus>())
+            , json_cache(std::make_shared<cache::JsonCache>())
+            , scheduler(std::make_shared<sched::Scheduler>())
             , logger(std::make_shared<obs::StructuredLogger>())
             , metrics(std::make_shared<obs::MetricsRegistry>())
             , health(std::make_shared<obs::HealthRegistry>()) {}
@@ -7485,9 +11139,17 @@ class WebApp {
             builder.provide_instance(router);
             builder.provide_instance(blade_engine);
             builder.provide_instance(live_engine);
+            builder.provide_instance(event_bus);
+            builder.provide_instance(json_cache);
+            builder.provide_instance(scheduler);
             builder.provide_instance(logger);
             builder.provide_instance(metrics);
             builder.provide_instance(health);
+
+            builder.invoke([eb = event_bus, sc = scheduler](Lifecycle& lc) {
+                eb->attach_lifecycle(lc, "event-bus");
+                sc->attach_lifecycle(lc, "scheduler");
+            });
 
 #if !defined(GORUN_DISABLE_NET)
             http::HttpServerConfig srv_cfg;
@@ -7544,6 +11206,40 @@ public:
     /// Factory entry point: `auto app = goforge::WebApp::create({.port = 8080});`
     [[nodiscard]] static WebApp create(WebAppConfig cfg = {}) {
         return WebApp(std::move(cfg));
+    }
+
+    /**
+     * @brief Builds a `WebApp` wired from a layered `goforge::Config` snapshot.
+     *
+     * Reads `http.{host,port,max_connections,read_timeout_ms,write_timeout_ms}`,
+     * `app.{start_timeout_ms,stop_timeout_ms,blocking_pool_threads,log_level}`,
+     * and `views.{dir,hot_reload}`, and registers `cfg` as a DI Singleton (`const Config&`).
+     */
+    [[nodiscard]] static WebApp from_config(const Config& cfg) {
+        WebAppConfig wc;
+        wc.host = cfg.get_string("http.host", wc.host);
+        wc.port = static_cast<std::uint16_t>(cfg.get_int("http.port", wc.port));
+        wc.max_connections = static_cast<std::size_t>(cfg.get_int("http.max_connections", static_cast<std::int64_t>(wc.max_connections)));
+        wc.blocking_pool_threads = static_cast<std::size_t>(cfg.get_int("app.blocking_pool_threads", static_cast<std::int64_t>(wc.blocking_pool_threads)));
+        wc.read_timeout  = std::chrono::milliseconds(cfg.get_int("http.read_timeout_ms", wc.read_timeout.count()));
+        wc.write_timeout = std::chrono::milliseconds(cfg.get_int("http.write_timeout_ms", wc.write_timeout.count()));
+        wc.start_timeout = std::chrono::milliseconds(cfg.get_int("app.start_timeout_ms", wc.start_timeout.count()));
+        wc.stop_timeout  = std::chrono::milliseconds(cfg.get_int("app.stop_timeout_ms", wc.stop_timeout.count()));
+
+        WebApp app(std::move(wc));
+        app.instance(cfg);
+
+        auto lvl = config_detail::to_lower_ascii(cfg.get_string("app.log_level", "info"));
+        if (lvl == "debug")      app.logger().set_level(obs::LogLevel::Debug);
+        else if (lvl == "warn")  app.logger().set_level(obs::LogLevel::Warn);
+        else if (lvl == "error") app.logger().set_level(obs::LogLevel::Error);
+        else                     app.logger().set_level(obs::LogLevel::Info);
+
+        if (auto views_dir = cfg.get_string("views.dir"); !views_dir.empty()) {
+            const bool hot = cfg.get_bool("views.hot_reload", cfg.is_development());
+            app.templates().set_views_dir(views_dir, hot);
+        }
+        return app;
     }
 
     // ---- Concise DI Registration (auto-detects Interface -> Impl bindings!) ----
@@ -7649,6 +11345,25 @@ public:
     WebApp& use_access_log() { return use(state_->logger->access_log_middleware()); }
     WebApp& use_timeout(std::chrono::milliseconds dur) { return use(web::middleware::timeout(dur)); }
     WebApp& use_rate_limit(std::size_t max_concurrent) { return use(web::middleware::rate_limit(max_concurrent)); }
+    WebApp& use_rate_limit_rps(web::middleware::RateLimitRpsConfig cfg = {}) { return use(web::middleware::rate_limit_rps(std::move(cfg))); }
+    WebApp& use_cors(web::middleware::CorsConfig cfg = {}) { return use(web::middleware::cors(std::move(cfg))); }
+    WebApp& use_security_headers(web::middleware::SecurityHeadersConfig cfg = {}) { return use(web::middleware::security_headers(std::move(cfg))); }
+    WebApp& use_request_id(std::string header_name = "X-Request-Id") { return use(web::middleware::request_id(std::move(header_name))); }
+
+    /// Mounts a safe static asset handler at `<prefix>/*filepath` with ETag (`304`) and path-traversal protection.
+    WebApp& serve_static(std::string_view url_prefix,
+                         std::filesystem::path root_dir,
+                         std::string cache_control = "public, max-age=3600") {
+        std::string route_pat(url_prefix);
+        while (!route_pat.empty() && route_pat.back() == '/') route_pat.pop_back();
+        if (route_pat.empty() || route_pat.front() != '/') route_pat.insert(route_pat.begin(), '/');
+        route_pat += "/*filepath";
+        web::StaticFilesConfig scfg;
+        scfg.root_dir = std::move(root_dir);
+        scfg.cache_control = std::move(cache_control);
+        state_->router->get(route_pat, web::make_static_handler(std::move(scfg)));
+        return *this;
+    }
 
     // ---- Direct Routes, Groups & Controllers ----
 
@@ -7662,10 +11377,10 @@ public:
         return ControllerGroup<Controller>(state_->router->group(prefix));
     }
 
-    /// Mounts a Livewire/Blazor-style server-driven `goforge::live::Component` at `path` (automatically registered as Transient in DI).
+    /// Mounts a Forge Pulse server-driven reactive component at `path` (automatically registered as Transient in DI).
     template <typename Comp, typename... Deps>
         requires std::derived_from<Comp, live::Component>
-    WebApp& live(std::string_view path, std::initializer_list<std::string_view> param_names = {}) {
+    WebApp& pulse(std::string_view path, std::initializer_list<std::string_view> param_names = {}) {
         state_->ensure_live_mounted();
         if constexpr (sizeof...(Deps) > 0) {
             state_->builder.provide_transient<Comp, Deps...>();
@@ -7674,6 +11389,13 @@ public:
         }
         state_->live_engine->template route_di<Comp>(*state_->router, path, param_names);
         return *this;
+    }
+
+    /// Backwards-compatible alias for `pulse<Comp, Deps...>(path, param_names)`.
+    template <typename Comp, typename... Deps>
+        requires std::derived_from<Comp, live::Component>
+    WebApp& live(std::string_view path, std::initializer_list<std::string_view> param_names = {}) {
+        return pulse<Comp, Deps...>(path, param_names);
     }
 
     template <typename Fn>
@@ -7697,9 +11419,32 @@ public:
     template <typename Fn>
     WebApp& patch(std::string_view path, Fn&& fn) { return handle("PATCH", path, std::forward<Fn>(fn)); }
 
+    /// Registers a periodic background job managed automatically by `Lifecycle`.
+    WebApp& every(std::chrono::milliseconds interval,
+                  std::string name,
+                  std::function<void(gorun::Context)> fn,
+                  bool run_immediately = false) {
+        state_->scheduler->every(interval, std::move(name), std::move(fn), run_immediately);
+        return *this;
+    }
+
     // ---- Component Accessors ----
     [[nodiscard]] web::Router& router() noexcept { return *state_->router; }
+    [[nodiscard]] const std::vector<web::RouteInfo>& routes() const noexcept { return state_->router->routes(); }
+    [[nodiscard]] openapi::OpenApiBuilder& openapi() noexcept { return *state_->openapi_builder; }
+
+    /// Mounts `GET /openapi.json` (OpenAPI 3.1.0 spec) and `GET /docs` (offline Forge API Explorer).
+    WebApp& mount_openapi(std::string json_path = "/openapi.json", std::string docs_path = "/docs") {
+        openapi::OpenApiBuilder::mount_shared(state_->openapi_builder, *state_->router, std::move(json_path), std::move(docs_path));
+        return *this;
+    }
+
+    [[nodiscard]] tpl::TemplateEngine& templates() noexcept { return *state_->blade_engine; }
     [[nodiscard]] blade::BladeEngine& blade() noexcept { return *state_->blade_engine; }
+    [[nodiscard]] pulse::PulseEngine& pulse_engine() noexcept { return *state_->live_engine; }
+    [[nodiscard]] bus::EventBus& events() noexcept { return *state_->event_bus; }
+    [[nodiscard]] cache::JsonCache& cache() noexcept { return *state_->json_cache; }
+    [[nodiscard]] sched::Scheduler& scheduler() noexcept { return *state_->scheduler; }
     [[nodiscard]] obs::StructuredLogger& logger() noexcept { return *state_->logger; }
     [[nodiscard]] obs::MetricsRegistry& metrics() noexcept { return *state_->metrics; }
     [[nodiscard]] obs::HealthRegistry& health() noexcept { return *state_->health; }
@@ -8470,21 +12215,27 @@ public:
 
 /**
  * @file db_context.hpp
- * @brief Entity Framework-style `DbContext`, fluent SQL-compiled `DbSet<T>`, Unit of Work
+ * @brief Forge Data ORM `DbContext`, fluent SQL-compiled `DbSet<T>` (with SQL aggregates
+ *        `sum`/`avg`/`min`/`max` and automatic `deleted_at` soft deletes), Unit of Work
  *        (`add` / `update` / `remove` / atomic `save_changes()`), `ensure_created<Models...>()`,
  *        and versioned `Migration` runner — seamlessly offloading blocking DB I/O to `BlockingPool`
  *        so `gorun` M:N green-thread workers never stall.
  */
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <functional>
+#include <iomanip>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -8509,12 +12260,77 @@ struct Migration {
 
 class DbContext;
 
+namespace detail {
+
+template <typename T>
+constexpr bool has_soft_delete_column_v = []() {
+    bool found = false;
+    std::apply([&](const auto&... f) {
+        (([&] {
+            if (f.name == "deleted_at") found = true;
+        }()), ...);
+    }, query::EntityMeta<T>::fields());
+    return found;
+}();
+
+template <typename T>
+constexpr bool soft_delete_is_string_v = []() {
+    bool is_str = true;
+    std::apply([&](const auto&... f) {
+        (([&] {
+            if (f.name == "deleted_at") {
+                using FieldPtr = decltype(f.ptr);
+                using MemberT = std::remove_cvref_t<decltype(std::declval<T>().*std::declval<FieldPtr>())>;
+                if constexpr (IsOpt<MemberT>::value) {
+                    using Inner = typename IsOpt<MemberT>::inner_type;
+                    is_str = std::is_same_v<Inner, std::string>;
+                } else {
+                    is_str = std::is_same_v<MemberT, std::string>;
+                }
+            }
+        }()), ...);
+    }, query::EntityMeta<T>::fields());
+    return is_str;
+}();
+
+inline std::string current_utc_iso8601() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+    std::tm utc_tm{};
+#if defined(_WIN32)
+    gmtime_s(&utc_tm, &tt);
+#else
+    gmtime_r(&tt, &utc_tm);
+#endif
+    std::ostringstream oss;
+    oss << std::put_time(&utc_tm, "%Y-%m-%dT%H:%M:%SZ");
+    return oss.str();
+}
+
+inline std::int64_t current_unix_seconds() noexcept {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch()
+           ).count();
+}
+
+template <typename T>
+inline SqlValue make_soft_delete_stamp() {
+    if constexpr (soft_delete_is_string_v<T>) {
+        return SqlValue(current_utc_iso8601());
+    } else {
+        return SqlValue(current_unix_seconds());
+    }
+}
+
+} // namespace detail
+
 /**
  * @class DbSet
- * @brief EF Core-style fluent query & repository handle for entity type `T`.
+ * @brief Forge Data ORM fluent query & repository handle for entity type `T`.
  *
  * Translates the exact same `goforge::query` compile-time AST (`col(&User::age) >= 18 && ...`)
  * into a single parameterized SQL query executed on `IDbDriver` (via `BlockingPool` when attached).
+ * Automatically filters `deleted_at IS NULL` when `T` declares a `deleted_at` column.
  */
 template <typename T>
 class DbSet {
@@ -8526,6 +12342,8 @@ class DbSet {
     std::vector<std::pair<std::string, bool>> order_clauses_; // {col_name, ascending}
     std::optional<std::size_t> limit_;
     std::optional<std::size_t> offset_;
+    bool include_deleted_{false};
+    bool only_deleted_{false};
 
     template <typename KeySelector>
     static std::string resolve_column_name(const KeySelector& key) {
@@ -8550,12 +12368,32 @@ class DbSet {
         }
     }
 
-    void append_where_sql(std::string& sql, std::vector<SqlValue>& params, SqlDialect dialect) const {
-        if (where_builders_.empty()) return;
+    void append_where_sql(std::string& sql,
+                          std::vector<SqlValue>& params,
+                          SqlDialect dialect,
+                          bool apply_soft_delete = true) const {
+        bool has_sd_clause = false;
+        std::string sd_clause;
+        if constexpr (detail::has_soft_delete_column_v<T>) {
+            if (only_deleted_) {
+                sd_clause = detail::quote_ident("deleted_at", dialect) + " IS NOT NULL";
+                has_sd_clause = true;
+            } else if (apply_soft_delete && !include_deleted_) {
+                sd_clause = detail::quote_ident("deleted_at", dialect) + " IS NULL";
+                has_sd_clause = true;
+            }
+        }
+        if (!has_sd_clause && where_builders_.empty()) return;
         sql += " WHERE ";
+        bool first_clause = true;
+        if (has_sd_clause) {
+            sql += sd_clause;
+            first_clause = false;
+        }
         for (std::size_t i = 0; i < where_builders_.size(); ++i) {
-            if (i > 0) sql += " AND ";
+            if (!first_clause) sql += " AND ";
             sql += where_builders_[i](params, dialect);
+            first_clause = false;
         }
     }
 
@@ -8627,11 +12465,30 @@ public:
         return copy;
     }
 
+    /// Includes soft-deleted rows (`deleted_at IS NOT NULL`) in query results.
+    [[nodiscard]] DbSet<T> with_deleted() const {
+        DbSet<T> copy = *this;
+        copy.include_deleted_ = true;
+        copy.only_deleted_ = false;
+        return copy;
+    }
+
+    /// Queries exclusively soft-deleted rows (`deleted_at IS NOT NULL`).
+    [[nodiscard]] DbSet<T> only_deleted() const {
+        DbSet<T> copy = *this;
+        copy.include_deleted_ = true;
+        copy.only_deleted_ = true;
+        return copy;
+    }
+
     // ---- SQL Compilation & Inspection ----
 
     [[nodiscard]] CompiledQuery to_sql() const;
     [[nodiscard]] CompiledQuery to_count_sql() const;
     [[nodiscard]] CompiledQuery to_delete_sql() const;
+
+    template <typename KeySelector>
+    [[nodiscard]] CompiledQuery to_aggregate_sql(std::string_view fn_name, const KeySelector& key) const;
 
     // ---- Query Execution ----
 
@@ -8651,6 +12508,20 @@ public:
         return where(std::move(expr)).count();
     }
 
+    // ---- SQL Aggregates (`SUM`, `AVG`, `MIN`, `MAX`) ----
+
+    template <typename KeySelector>
+    [[nodiscard]] double sum(const KeySelector& key) const;
+
+    template <typename KeySelector>
+    [[nodiscard]] std::optional<double> avg(const KeySelector& key) const;
+
+    template <typename KeySelector>
+    [[nodiscard]] std::optional<double> min(const KeySelector& key) const;
+
+    template <typename KeySelector>
+    [[nodiscard]] std::optional<double> max(const KeySelector& key) const;
+
     [[nodiscard]] bool any() const { return count() > 0; }
 
     template <query::IsExpr Expr>
@@ -8669,6 +12540,24 @@ public:
         return where(std::move(expr)).delete_where();
     }
 
+    // ---- Soft Delete & Restore (for models with `deleted_at`) ----
+
+    std::uint64_t soft_delete_now(std::int64_t id);
+    std::uint64_t soft_delete_where();
+
+    template <query::IsExpr Expr>
+    std::uint64_t soft_delete_where(Expr expr) {
+        return where(std::move(expr)).soft_delete_where();
+    }
+
+    std::uint64_t restore_now(std::int64_t id);
+    std::uint64_t restore_where();
+
+    template <query::IsExpr Expr>
+    std::uint64_t restore_where(Expr expr) {
+        return where(std::move(expr)).restore_where();
+    }
+
     // ---- Unit of Work Staging & Immediate Mutations ----
 
     void add(T& entity);
@@ -8685,7 +12574,7 @@ public:
 
 /**
  * @class DbContext
- * @brief Entity Framework-style database session managing `DbSet<T>` queries, atomic Unit of Work
+ * @brief Forge Data ORM database session managing `DbSet<T>` queries, atomic Unit of Work
  *        (`add`/`update`/`remove` + `save_changes()`), transactions, auto-schema creation, and migrations.
  *
  * When a `BlockingPool` is provided (e.g. via DI), every synchronous SQL driver call automatically
@@ -8948,6 +12837,20 @@ inline CompiledQuery DbSet<T>::to_delete_sql() const {
     const SqlDialect d = ctx_->dialect();
     CompiledQuery q;
     q.sql = "DELETE FROM " + detail::quote_ident(query::EntityMeta<T>::table_name, d);
+    append_where_sql(q.sql, q.params, d, /*apply_soft_delete=*/false);
+    return q;
+}
+
+template <typename T>
+template <typename KeySelector>
+inline CompiledQuery DbSet<T>::to_aggregate_sql(std::string_view fn_name, const KeySelector& key) const {
+    const SqlDialect d = ctx_->dialect();
+    const std::string col_name = resolve_column_name(key);
+    CompiledQuery q;
+    q.sql = "SELECT ";
+    q.sql.append(fn_name);
+    q.sql += "(" + detail::quote_ident(col_name, d) + ") FROM " +
+             detail::quote_ident(query::EntityMeta<T>::table_name, d);
     append_where_sql(q.sql, q.params, d);
     return q;
 }
@@ -8977,7 +12880,15 @@ inline std::optional<T> DbSet<T>::find(std::int64_t id) const {
     std::string sql = "SELECT " + SqlCompiler::build_select_columns<T>(d) +
                       " FROM " + detail::quote_ident(query::EntityMeta<T>::table_name, d) +
                       " WHERE " + detail::quote_ident("id", d) + " = " +
-                      detail::placeholder(1, d) + " LIMIT 1";
+                      detail::placeholder(1, d);
+    if constexpr (detail::has_soft_delete_column_v<T>) {
+        if (only_deleted_) {
+            sql += " AND " + detail::quote_ident("deleted_at", d) + " IS NOT NULL";
+        } else if (!include_deleted_) {
+            sql += " AND " + detail::quote_ident("deleted_at", d) + " IS NULL";
+        }
+    }
+    sql += " LIMIT 1";
     auto rows = ctx_->query_raw(sql, {SqlValue(id)});
     if (rows.empty()) return std::nullopt;
     return SqlCompiler::hydrate_entity<T>(rows.front());
@@ -8989,6 +12900,95 @@ inline std::size_t DbSet<T>::count() const {
     auto rows = ctx_->query_raw(compiled.sql, compiled.params);
     if (rows.empty() || rows.front().empty()) return 0;
     return static_cast<std::size_t>(rows.front().at(0).as_int64());
+}
+
+template <typename T>
+template <typename KeySelector>
+inline double DbSet<T>::sum(const KeySelector& key) const {
+    auto compiled = to_aggregate_sql("SUM", key);
+    auto rows = ctx_->query_raw(compiled.sql, compiled.params);
+    if (rows.empty() || rows.front().empty() || rows.front().at(0).is_null()) return 0.0;
+    return rows.front().at(0).as_double();
+}
+
+template <typename T>
+template <typename KeySelector>
+inline std::optional<double> DbSet<T>::avg(const KeySelector& key) const {
+    auto compiled = to_aggregate_sql("AVG", key);
+    auto rows = ctx_->query_raw(compiled.sql, compiled.params);
+    if (rows.empty() || rows.front().empty() || rows.front().at(0).is_null()) return std::nullopt;
+    return rows.front().at(0).as_double();
+}
+
+template <typename T>
+template <typename KeySelector>
+inline std::optional<double> DbSet<T>::min(const KeySelector& key) const {
+    auto compiled = to_aggregate_sql("MIN", key);
+    auto rows = ctx_->query_raw(compiled.sql, compiled.params);
+    if (rows.empty() || rows.front().empty() || rows.front().at(0).is_null()) return std::nullopt;
+    return rows.front().at(0).as_double();
+}
+
+template <typename T>
+template <typename KeySelector>
+inline std::optional<double> DbSet<T>::max(const KeySelector& key) const {
+    auto compiled = to_aggregate_sql("MAX", key);
+    auto rows = ctx_->query_raw(compiled.sql, compiled.params);
+    if (rows.empty() || rows.front().empty() || rows.front().at(0).is_null()) return std::nullopt;
+    return rows.front().at(0).as_double();
+}
+
+template <typename T>
+inline std::uint64_t DbSet<T>::soft_delete_now(std::int64_t id) {
+    static_assert(detail::has_soft_delete_column_v<T>,
+                  "soft_delete_now() requires model T to declare a 'deleted_at' field in GOFORGE_MODEL.");
+    const SqlDialect d = ctx_->dialect();
+    std::vector<SqlValue> params;
+    params.push_back(detail::make_soft_delete_stamp<T>());
+    params.push_back(SqlValue(id));
+    std::string sql = "UPDATE " + detail::quote_ident(query::EntityMeta<T>::table_name, d) +
+                      " SET " + detail::quote_ident("deleted_at", d) + " = " + detail::placeholder(1, d) +
+                      " WHERE " + detail::quote_ident("id", d) + " = " + detail::placeholder(2, d) +
+                      " AND " + detail::quote_ident("deleted_at", d) + " IS NULL";
+    return ctx_->execute_raw(sql, params).rows_affected;
+}
+
+template <typename T>
+inline std::uint64_t DbSet<T>::soft_delete_where() {
+    static_assert(detail::has_soft_delete_column_v<T>,
+                  "soft_delete_where() requires model T to declare a 'deleted_at' field in GOFORGE_MODEL.");
+    const SqlDialect d = ctx_->dialect();
+    std::vector<SqlValue> params;
+    params.push_back(detail::make_soft_delete_stamp<T>());
+    std::string sql = "UPDATE " + detail::quote_ident(query::EntityMeta<T>::table_name, d) +
+                      " SET " + detail::quote_ident("deleted_at", d) + " = " + detail::placeholder(1, d);
+    append_where_sql(sql, params, d, /*apply_soft_delete=*/true);
+    return ctx_->execute_raw(sql, params).rows_affected;
+}
+
+template <typename T>
+inline std::uint64_t DbSet<T>::restore_now(std::int64_t id) {
+    static_assert(detail::has_soft_delete_column_v<T>,
+                  "restore_now() requires model T to declare a 'deleted_at' field in GOFORGE_MODEL.");
+    const SqlDialect d = ctx_->dialect();
+    std::string sql = "UPDATE " + detail::quote_ident(query::EntityMeta<T>::table_name, d) +
+                      " SET " + detail::quote_ident("deleted_at", d) + " = NULL" +
+                      " WHERE " + detail::quote_ident("id", d) + " = " + detail::placeholder(1, d) +
+                      " AND " + detail::quote_ident("deleted_at", d) + " IS NOT NULL";
+    return ctx_->execute_raw(sql, {SqlValue(id)}).rows_affected;
+}
+
+template <typename T>
+inline std::uint64_t DbSet<T>::restore_where() {
+    static_assert(detail::has_soft_delete_column_v<T>,
+                  "restore_where() requires model T to declare a 'deleted_at' field in GOFORGE_MODEL.");
+    const SqlDialect d = ctx_->dialect();
+    std::vector<SqlValue> params;
+    std::string sql = "UPDATE " + detail::quote_ident(query::EntityMeta<T>::table_name, d) +
+                      " SET " + detail::quote_ident("deleted_at", d) + " = NULL";
+    DbSet<T> deleted_scope = only_deleted();
+    deleted_scope.append_where_sql(sql, params, d, /*apply_soft_delete=*/false);
+    return ctx_->execute_raw(sql, params).rows_affected;
 }
 
 template <typename T>

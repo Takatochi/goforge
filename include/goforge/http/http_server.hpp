@@ -168,7 +168,26 @@ class HttpServer {
                 resp = HttpResponse::error(500, "internal_server_error");
             }
 
-            // 4. Write serialized HTTP/1.1 response (zero-timer fast path!)
+            // 4. Write serialized HTTP/1.1 response (streaming / SSE or buffered fast path)
+            if (resp.stream_fn) {
+                std::string head = resp.serialize_headers_only();
+                auto wr = sock.write_all(head, config_.write_timeout);
+                if (wr.ok() && static_cast<std::size_t>(wr.bytes) == head.size()) {
+                    StreamWriter writer([&](std::string_view chunk) -> bool {
+                        if (stopping_.load(std::memory_order_acquire) || server_ctx_.is_canceled()) {
+                            return false;
+                        }
+                        auto r = sock.write_all(chunk, config_.write_timeout);
+                        return r.ok() && static_cast<std::size_t>(r.bytes) == chunk.size();
+                    });
+                    try {
+                        resp.stream_fn(writer, server_ctx_);
+                    } catch (...) {
+                    }
+                }
+                break;
+            }
+
             std::string wire = resp.serialize(keep_alive);
             auto wr = sock.write_all(wire, config_.write_timeout);
             if (!wr.ok() || static_cast<std::size_t>(wr.bytes) != wire.size()) {
@@ -296,7 +315,7 @@ public:
         listener_.reset();
     }
 
-    /// Registers `start()` / `stop()` hooks on a `goforge::Lifecycle` for Uber Fx-style App integration.
+    /// Registers `start()` / `stop()` hooks on a `goforge::Lifecycle` for Modular App integration.
     void attach_lifecycle(Lifecycle& lc, std::string hook_name = "http-server") {
         lc.append({
             .name = std::move(hook_name),

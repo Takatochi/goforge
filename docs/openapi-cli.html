@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Auto OpenAPI 3.1, ORM Aggregates &amp; forge CLI — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Tooling &amp; API Spec</span> / <strong>Auto OpenAPI 3.1, ORM Aggregates &amp; forge CLI</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">web/openapi.hpp</span>
+        <span class="badge">data/db_context.hpp</span>
+        <span class="badge">tools/forge_cli.cpp</span>
+        <span class="badge badge-green">Zero-Tool OpenAPI 3.1.0 &bull; Offline Explorer</span>
+      </div>
+      <h1>Auto OpenAPI 3.1, ORM Aggregates, Soft Deletes &amp; <code>forge</code> CLI</h1>
+      <p>
+        Zero-codegen OpenAPI 3.1.0 specification &amp; offline interactive API Explorer derived straight from your
+        <code>Router</code> and compile-time <code>GOFORGE_MODEL_TABLE</code> structs, SQL aggregates &amp; automatic
+        <code>deleted_at</code> soft deletes in <strong>Forge Data ORM</strong>, plus the native C++20 <code>forge</code> CLI.
+      </p>
+    </div>
+
+    <section id="auto-openapi">
+      <h2>1. Zero-Tool Auto OpenAPI 3.1.0 &amp; Offline Forge API Explorer</h2>
+      <p>
+        Every route registered on <code>Router</code> / <code>WebApp</code> is recorded in <code>app.routes()</code>.
+        <code>OpenApiBuilder</code> translates `:param` and `*wildcard` segments into OpenAPI <code>{param}</code> templates,
+        generates JSON Schema 2020-12 objects directly from <code>GOFORGE_MODEL_TABLE</code> fields at compile time
+        (mapping <code>std::optional&lt;T&gt;</code> to nullable <code>[type, "null"]</code> and omitting it from <code>required</code>),
+        and serves a zero-CDN dark interactive API Explorer at <code>/docs</code>.
+      </p>
+      <pre><code class="lang-cpp">app.openapi()
+   .info({.title = "Billing API", .version = "1.0.0", .server_url = "https://api.example.com"})
+   .add_bearer_security("BearerAuth")
+   .register_model&lt;Invoice&gt;("Invoice")
+   .annotate("POST", "/api/v1/invoices", {
+       .summary = "Create invoice",
+       .tag = "billing",
+       .request_schema = "Invoice",
+       .response_schema = "Invoice",
+       .success_status = 201,
+       .bearer_auth = true
+   });
+
+app.mount_openapi("/openapi.json", "/docs");</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>API</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>goforge::openapi::schema_for&lt;Model&gt;()</code></td><td>Compile-time JSON Schema generator from <code>GOFORGE_MODEL</code> / <code>GOFORGE_MODEL_TABLE</code>.</td></tr>
+            <tr><td><code>app.routes()</code></td><td>Returns <code>const std::vector&lt;web::RouteInfo&gt;&amp;</code> with method, path, and captured parameter names.</td></tr>
+            <tr><td><code>app.openapi()</code></td><td>Accesses the app&rsquo;s <code>OpenApiBuilder</code> (<code>info</code>, <code>register_model</code>, <code>register_schema</code>, <code>add_bearer_security</code>, <code>annotate</code>).</td></tr>
+            <tr><td><code>app.mount_openapi(json_path, docs_path)</code></td><td>Mounts live <code>/openapi.json</code> and an offline interactive Forge API Explorer at <code>/docs</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="orm-aggregates">
+      <h2>2. Forge Data ORM SQL Aggregates (<code>sum</code>, <code>avg</code>, <code>min</code>, <code>max</code>)</h2>
+      <p>
+        Run parameterized SQL aggregate queries across SQLite, PostgreSQL, and MySQL directly on any filtered <code>DbSet&lt;T&gt;</code>:
+      </p>
+      <pre><code class="lang-cpp">auto paid = db.set&lt;Invoice&gt;().where(col(&amp;Invoice::status) == std::string("paid"));
+
+double total_revenue = paid.sum(&amp;Invoice::amount);      // 0.0 on empty set
+std::optional&lt;double&gt; avg_ticket = paid.avg(&amp;Invoice::amount);
+std::optional&lt;double&gt; min_ticket = paid.min(&amp;Invoice::amount);
+std::optional&lt;double&gt; max_ticket = paid.max(&amp;Invoice::amount);</code></pre>
+    </section>
+
+    <section id="orm-soft-deletes">
+      <h2>3. Automatic Soft Deletes (<code>deleted_at</code>) &amp; Restore</h2>
+      <p>
+        Simply include <code>std::optional&lt;std::string&gt; deleted_at;</code> (ISO-8601 UTC timestamp) or
+        <code>std::optional&lt;std::int64_t&gt; deleted_at;</code> (Unix epoch seconds) in your <code>GOFORGE_MODEL_TABLE</code>.
+        <code>DbSet&lt;T&gt;</code> detects the column at compile time with zero extra macros:
+      </p>
+      <ul>
+        <li><code>to_vec()</code>, <code>first()</code>, <code>find(id)</code>, <code>count()</code>, <code>paginate()</code>, and <code>sum/avg/min/max</code> automatically filter <code>"deleted_at" IS NULL</code>.</li>
+        <li>Use <code>.with_deleted()</code> to include archived rows, or <code>.only_deleted()</code> to inspect the recycle bin.</li>
+        <li>Soft-delete with <code>soft_delete_now(id)</code> / <code>soft_delete_where(expr)</code>, restore with <code>restore_now(id)</code> / <code>restore_where(expr)</code>, and permanently purge with <code>only_deleted().delete_where()</code>.</li>
+      </ul>
+      <pre><code class="lang-cpp">db.set&lt;Invoice&gt;().soft_delete_now(invoice.id);
+auto archived = db.set&lt;Invoice&gt;().only_deleted().to_vec();
+db.set&lt;Invoice&gt;().restore_now(invoice.id);
+db.set&lt;Invoice&gt;().only_deleted().delete_where(); // permanent purge</code></pre>
+    </section>
+
+    <section id="forge-cli">
+      <h2>4. Official <code>forge</code> CLI (<code>tools/forge_cli.cpp</code>)</h2>
+      <p>
+        Built automatically as the <code>forge</code> CMake executable (controlled by <code>GOFORGE_BUILD_TOOLS=ON</code>):
+      </p>
+      <pre><code class="lang-bash"># Inspect CLI version &amp; workspace health
+forge version
+forge doctor
+
+# List and scaffold any of the 4 official starter kits
+forge list
+forge new minimal-api ./my_api --name=my_api
+forge new sqlite-crud ./inventory_svc
+forge new pulse-dashboard ./ops_ui
+forge new clean-service ./billing_svc
+
+# Validate a JSON or .env config file with automatic Secret redaction
+forge config check ./config.json --prefix=APP_</code></pre>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./orm.html">Forge Data ORM</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

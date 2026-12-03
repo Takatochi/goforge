@@ -52,9 +52,10 @@ def expand(rel_path: str) -> str:
 
 HEADER = """#pragma once
 // =====================================================================================
-//  goforge — single-header core distribution (GENERATED FILE, DO NOT EDIT)
-//  Fx-Style DI, Lifecycle, BlockingPool, Gin-Style Router, HttpContext, Middleware &
-//  Production Observability for C++20/23 on top of gorun.
+//  goforge — single-header distribution (GENERATED FILE, DO NOT EDIT)
+//  Single-Binary, Fiber-Native C++20/23 Full-Stack Web Framework on gorun:
+//  Forge Wire (DI), Forge Config, Forge Router, Forge Query & Data (SQL AST ORM),
+//  Forge Templates (.forge.html), Forge Pulse (Reactive UI) & Observability.
 //
 //  Source:  https://github.com/Takatochi/goforge
 //  Author:  Artur Havor

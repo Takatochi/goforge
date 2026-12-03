@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Production Deployment &amp; Containers — goforge v0.5.1 Docs</title>
+  <title>Production Deployment &amp; Containers — goforge v1.0.0 Docs</title>
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,7 +15,7 @@
   <aside id="gf-sidebar" class="sidebar"></aside>
 
   <main class="content">
-    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Security, Testing &amp; Ops</span> / <strong>13. Deployment &amp; Containers</strong></div>
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Security, Testing &amp; Ops</span> / <strong>13. Deployment &amp; Containers</strong></div>
 
     <div class="page-hero">
       <div class="badges">
@@ -79,7 +79,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: app
-          image: ghcr.io/your-org/my-goforge-service:v0.5.1
+          image: ghcr.io/your-org/my-goforge-service:v1.0.0
           ports:
             - containerPort: 8080
           livenessProbe:
@@ -155,7 +155,7 @@ WantedBy=multi-user.target</code></pre>
 
     <nav id="gf-page-nav" class="page-nav"></nav>
     <footer>
-      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
       <div><a href="./index.html">Home</a> &bull; <a href="./benchmarks.html">Benchmarks</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
     </footer>
   </main>

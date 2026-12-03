@@ -14,7 +14,7 @@ class TodoStore {
     mutable gorun::Mutex mtx_;
     int next_id_{3};
     std::vector<TodoItem> items_{
-        {1, "Explore Laravel Blade templates in C++20", true},
+        {1, "Explore Forge Templates templates in C++20", true},
         {2, "Edit views/dashboard.blade.html with live hot-reload", false}
     };
 public:

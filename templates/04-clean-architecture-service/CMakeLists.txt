@@ -7,7 +7,7 @@ include(FetchContent)
 FetchContent_Declare(
     goforge
     GIT_REPOSITORY https://github.com/Takatochi/goforge.git
-    GIT_TAG        v0.5.1
+    GIT_TAG        v1.0.0
 )
 FetchContent_MakeAvailable(goforge)
 

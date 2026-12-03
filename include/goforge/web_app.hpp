@@ -18,11 +18,18 @@
 #include <vector>
 
 #include "goforge/app.hpp"
+#include "goforge/cache.hpp"
+#include "goforge/config.hpp"
+#include "goforge/event_bus.hpp"
 #include "goforge/obs/logger.hpp"
 #include "goforge/obs/metrics.hpp"
+#include "goforge/scheduler.hpp"
+#include "goforge/security/crypto.hpp"
 #include "goforge/web/live.hpp"
 #include "goforge/web/middleware.hpp"
+#include "goforge/web/openapi.hpp"
 #include "goforge/web/router.hpp"
+#include "goforge/web/static_files.hpp"
 
 #if !defined(GORUN_DISABLE_NET)
 #include "goforge/http/http_server.hpp"
@@ -184,8 +191,12 @@ class WebApp {
         WebAppConfig config;
         AppBuilder builder;
         std::shared_ptr<web::Router> router;
+        std::shared_ptr<openapi::OpenApiBuilder> openapi_builder;
         std::shared_ptr<blade::BladeEngine> blade_engine;
         std::shared_ptr<live::LiveEngine> live_engine;
+        std::shared_ptr<bus::EventBus> event_bus;
+        std::shared_ptr<cache::JsonCache> json_cache;
+        std::shared_ptr<sched::Scheduler> scheduler;
         std::shared_ptr<obs::StructuredLogger> logger;
         std::shared_ptr<obs::MetricsRegistry> metrics;
         std::shared_ptr<obs::HealthRegistry> health;
@@ -196,8 +207,12 @@ class WebApp {
         explicit State(WebAppConfig cfg)
             : config(std::move(cfg))
             , router(std::make_shared<web::Router>())
+            , openapi_builder(std::make_shared<openapi::OpenApiBuilder>())
             , blade_engine(std::make_shared<blade::BladeEngine>())
             , live_engine(std::make_shared<live::LiveEngine>())
+            , event_bus(std::make_shared<bus::EventBus>())
+            , json_cache(std::make_shared<cache::JsonCache>())
+            , scheduler(std::make_shared<sched::Scheduler>())
             , logger(std::make_shared<obs::StructuredLogger>())
             , metrics(std::make_shared<obs::MetricsRegistry>())
             , health(std::make_shared<obs::HealthRegistry>()) {}
@@ -221,9 +236,17 @@ class WebApp {
             builder.provide_instance(router);
             builder.provide_instance(blade_engine);
             builder.provide_instance(live_engine);
+            builder.provide_instance(event_bus);
+            builder.provide_instance(json_cache);
+            builder.provide_instance(scheduler);
             builder.provide_instance(logger);
             builder.provide_instance(metrics);
             builder.provide_instance(health);
+
+            builder.invoke([eb = event_bus, sc = scheduler](Lifecycle& lc) {
+                eb->attach_lifecycle(lc, "event-bus");
+                sc->attach_lifecycle(lc, "scheduler");
+            });
 
 #if !defined(GORUN_DISABLE_NET)
             http::HttpServerConfig srv_cfg;
@@ -280,6 +303,40 @@ public:
     /// Factory entry point: `auto app = goforge::WebApp::create({.port = 8080});`
     [[nodiscard]] static WebApp create(WebAppConfig cfg = {}) {
         return WebApp(std::move(cfg));
+    }
+
+    /**
+     * @brief Builds a `WebApp` wired from a layered `goforge::Config` snapshot.
+     *
+     * Reads `http.{host,port,max_connections,read_timeout_ms,write_timeout_ms}`,
+     * `app.{start_timeout_ms,stop_timeout_ms,blocking_pool_threads,log_level}`,
+     * and `views.{dir,hot_reload}`, and registers `cfg` as a DI Singleton (`const Config&`).
+     */
+    [[nodiscard]] static WebApp from_config(const Config& cfg) {
+        WebAppConfig wc;
+        wc.host = cfg.get_string("http.host", wc.host);
+        wc.port = static_cast<std::uint16_t>(cfg.get_int("http.port", wc.port));
+        wc.max_connections = static_cast<std::size_t>(cfg.get_int("http.max_connections", static_cast<std::int64_t>(wc.max_connections)));
+        wc.blocking_pool_threads = static_cast<std::size_t>(cfg.get_int("app.blocking_pool_threads", static_cast<std::int64_t>(wc.blocking_pool_threads)));
+        wc.read_timeout  = std::chrono::milliseconds(cfg.get_int("http.read_timeout_ms", wc.read_timeout.count()));
+        wc.write_timeout = std::chrono::milliseconds(cfg.get_int("http.write_timeout_ms", wc.write_timeout.count()));
+        wc.start_timeout = std::chrono::milliseconds(cfg.get_int("app.start_timeout_ms", wc.start_timeout.count()));
+        wc.stop_timeout  = std::chrono::milliseconds(cfg.get_int("app.stop_timeout_ms", wc.stop_timeout.count()));
+
+        WebApp app(std::move(wc));
+        app.instance(cfg);
+
+        auto lvl = config_detail::to_lower_ascii(cfg.get_string("app.log_level", "info"));
+        if (lvl == "debug")      app.logger().set_level(obs::LogLevel::Debug);
+        else if (lvl == "warn")  app.logger().set_level(obs::LogLevel::Warn);
+        else if (lvl == "error") app.logger().set_level(obs::LogLevel::Error);
+        else                     app.logger().set_level(obs::LogLevel::Info);
+
+        if (auto views_dir = cfg.get_string("views.dir"); !views_dir.empty()) {
+            const bool hot = cfg.get_bool("views.hot_reload", cfg.is_development());
+            app.templates().set_views_dir(views_dir, hot);
+        }
+        return app;
     }
 
     // ---- Concise DI Registration (auto-detects Interface -> Impl bindings!) ----
@@ -385,6 +442,25 @@ public:
     WebApp& use_access_log() { return use(state_->logger->access_log_middleware()); }
     WebApp& use_timeout(std::chrono::milliseconds dur) { return use(web::middleware::timeout(dur)); }
     WebApp& use_rate_limit(std::size_t max_concurrent) { return use(web::middleware::rate_limit(max_concurrent)); }
+    WebApp& use_rate_limit_rps(web::middleware::RateLimitRpsConfig cfg = {}) { return use(web::middleware::rate_limit_rps(std::move(cfg))); }
+    WebApp& use_cors(web::middleware::CorsConfig cfg = {}) { return use(web::middleware::cors(std::move(cfg))); }
+    WebApp& use_security_headers(web::middleware::SecurityHeadersConfig cfg = {}) { return use(web::middleware::security_headers(std::move(cfg))); }
+    WebApp& use_request_id(std::string header_name = "X-Request-Id") { return use(web::middleware::request_id(std::move(header_name))); }
+
+    /// Mounts a safe static asset handler at `<prefix>/*filepath` with ETag (`304`) and path-traversal protection.
+    WebApp& serve_static(std::string_view url_prefix,
+                         std::filesystem::path root_dir,
+                         std::string cache_control = "public, max-age=3600") {
+        std::string route_pat(url_prefix);
+        while (!route_pat.empty() && route_pat.back() == '/') route_pat.pop_back();
+        if (route_pat.empty() || route_pat.front() != '/') route_pat.insert(route_pat.begin(), '/');
+        route_pat += "/*filepath";
+        web::StaticFilesConfig scfg;
+        scfg.root_dir = std::move(root_dir);
+        scfg.cache_control = std::move(cache_control);
+        state_->router->get(route_pat, web::make_static_handler(std::move(scfg)));
+        return *this;
+    }
 
     // ---- Direct Routes, Groups & Controllers ----
 
@@ -398,10 +474,10 @@ public:
         return ControllerGroup<Controller>(state_->router->group(prefix));
     }
 
-    /// Mounts a Livewire/Blazor-style server-driven `goforge::live::Component` at `path` (automatically registered as Transient in DI).
+    /// Mounts a Forge Pulse server-driven reactive component at `path` (automatically registered as Transient in DI).
     template <typename Comp, typename... Deps>
         requires std::derived_from<Comp, live::Component>
-    WebApp& live(std::string_view path, std::initializer_list<std::string_view> param_names = {}) {
+    WebApp& pulse(std::string_view path, std::initializer_list<std::string_view> param_names = {}) {
         state_->ensure_live_mounted();
         if constexpr (sizeof...(Deps) > 0) {
             state_->builder.provide_transient<Comp, Deps...>();
@@ -410,6 +486,13 @@ public:
         }
         state_->live_engine->template route_di<Comp>(*state_->router, path, param_names);
         return *this;
+    }
+
+    /// Backwards-compatible alias for `pulse<Comp, Deps...>(path, param_names)`.
+    template <typename Comp, typename... Deps>
+        requires std::derived_from<Comp, live::Component>
+    WebApp& live(std::string_view path, std::initializer_list<std::string_view> param_names = {}) {
+        return pulse<Comp, Deps...>(path, param_names);
     }
 
     template <typename Fn>
@@ -433,9 +516,32 @@ public:
     template <typename Fn>
     WebApp& patch(std::string_view path, Fn&& fn) { return handle("PATCH", path, std::forward<Fn>(fn)); }
 
+    /// Registers a periodic background job managed automatically by `Lifecycle`.
+    WebApp& every(std::chrono::milliseconds interval,
+                  std::string name,
+                  std::function<void(gorun::Context)> fn,
+                  bool run_immediately = false) {
+        state_->scheduler->every(interval, std::move(name), std::move(fn), run_immediately);
+        return *this;
+    }
+
     // ---- Component Accessors ----
     [[nodiscard]] web::Router& router() noexcept { return *state_->router; }
+    [[nodiscard]] const std::vector<web::RouteInfo>& routes() const noexcept { return state_->router->routes(); }
+    [[nodiscard]] openapi::OpenApiBuilder& openapi() noexcept { return *state_->openapi_builder; }
+
+    /// Mounts `GET /openapi.json` (OpenAPI 3.1.0 spec) and `GET /docs` (offline Forge API Explorer).
+    WebApp& mount_openapi(std::string json_path = "/openapi.json", std::string docs_path = "/docs") {
+        openapi::OpenApiBuilder::mount_shared(state_->openapi_builder, *state_->router, std::move(json_path), std::move(docs_path));
+        return *this;
+    }
+
+    [[nodiscard]] tpl::TemplateEngine& templates() noexcept { return *state_->blade_engine; }
     [[nodiscard]] blade::BladeEngine& blade() noexcept { return *state_->blade_engine; }
+    [[nodiscard]] pulse::PulseEngine& pulse_engine() noexcept { return *state_->live_engine; }
+    [[nodiscard]] bus::EventBus& events() noexcept { return *state_->event_bus; }
+    [[nodiscard]] cache::JsonCache& cache() noexcept { return *state_->json_cache; }
+    [[nodiscard]] sched::Scheduler& scheduler() noexcept { return *state_->scheduler; }
     [[nodiscard]] obs::StructuredLogger& logger() noexcept { return *state_->logger; }
     [[nodiscard]] obs::MetricsRegistry& metrics() noexcept { return *state_->metrics; }
     [[nodiscard]] obs::HealthRegistry& health() noexcept { return *state_->health; }

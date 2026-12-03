@@ -2,21 +2,27 @@
 
 /**
  * @file db_context.hpp
- * @brief Entity Framework-style `DbContext`, fluent SQL-compiled `DbSet<T>`, Unit of Work
+ * @brief Forge Data ORM `DbContext`, fluent SQL-compiled `DbSet<T>` (with SQL aggregates
+ *        `sum`/`avg`/`min`/`max` and automatic `deleted_at` soft deletes), Unit of Work
  *        (`add` / `update` / `remove` / atomic `save_changes()`), `ensure_created<Models...>()`,
  *        and versioned `Migration` runner — seamlessly offloading blocking DB I/O to `BlockingPool`
  *        so `gorun` M:N green-thread workers never stall.
  */
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <functional>
+#include <iomanip>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -41,12 +47,77 @@ struct Migration {
 
 class DbContext;
 
+namespace detail {
+
+template <typename T>
+constexpr bool has_soft_delete_column_v = []() {
+    bool found = false;
+    std::apply([&](const auto&... f) {
+        (([&] {
+            if (f.name == "deleted_at") found = true;
+        }()), ...);
+    }, query::EntityMeta<T>::fields());
+    return found;
+}();
+
+template <typename T>
+constexpr bool soft_delete_is_string_v = []() {
+    bool is_str = true;
+    std::apply([&](const auto&... f) {
+        (([&] {
+            if (f.name == "deleted_at") {
+                using FieldPtr = decltype(f.ptr);
+                using MemberT = std::remove_cvref_t<decltype(std::declval<T>().*std::declval<FieldPtr>())>;
+                if constexpr (IsOpt<MemberT>::value) {
+                    using Inner = typename IsOpt<MemberT>::inner_type;
+                    is_str = std::is_same_v<Inner, std::string>;
+                } else {
+                    is_str = std::is_same_v<MemberT, std::string>;
+                }
+            }
+        }()), ...);
+    }, query::EntityMeta<T>::fields());
+    return is_str;
+}();
+
+inline std::string current_utc_iso8601() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+    std::tm utc_tm{};
+#if defined(_WIN32)
+    gmtime_s(&utc_tm, &tt);
+#else
+    gmtime_r(&tt, &utc_tm);
+#endif
+    std::ostringstream oss;
+    oss << std::put_time(&utc_tm, "%Y-%m-%dT%H:%M:%SZ");
+    return oss.str();
+}
+
+inline std::int64_t current_unix_seconds() noexcept {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch()
+           ).count();
+}
+
+template <typename T>
+inline SqlValue make_soft_delete_stamp() {
+    if constexpr (soft_delete_is_string_v<T>) {
+        return SqlValue(current_utc_iso8601());
+    } else {
+        return SqlValue(current_unix_seconds());
+    }
+}
+
+} // namespace detail
+
 /**
  * @class DbSet
- * @brief EF Core-style fluent query & repository handle for entity type `T`.
+ * @brief Forge Data ORM fluent query & repository handle for entity type `T`.
  *
  * Translates the exact same `goforge::query` compile-time AST (`col(&User::age) >= 18 && ...`)
  * into a single parameterized SQL query executed on `IDbDriver` (via `BlockingPool` when attached).
+ * Automatically filters `deleted_at IS NULL` when `T` declares a `deleted_at` column.
  */
 template <typename T>
 class DbSet {
@@ -58,6 +129,8 @@ class DbSet {
     std::vector<std::pair<std::string, bool>> order_clauses_; // {col_name, ascending}
     std::optional<std::size_t> limit_;
     std::optional<std::size_t> offset_;
+    bool include_deleted_{false};
+    bool only_deleted_{false};
 
     template <typename KeySelector>
     static std::string resolve_column_name(const KeySelector& key) {
@@ -82,12 +155,32 @@ class DbSet {
         }
     }
 
-    void append_where_sql(std::string& sql, std::vector<SqlValue>& params, SqlDialect dialect) const {
-        if (where_builders_.empty()) return;
+    void append_where_sql(std::string& sql,
+                          std::vector<SqlValue>& params,
+                          SqlDialect dialect,
+                          bool apply_soft_delete = true) const {
+        bool has_sd_clause = false;
+        std::string sd_clause;
+        if constexpr (detail::has_soft_delete_column_v<T>) {
+            if (only_deleted_) {
+                sd_clause = detail::quote_ident("deleted_at", dialect) + " IS NOT NULL";
+                has_sd_clause = true;
+            } else if (apply_soft_delete && !include_deleted_) {
+                sd_clause = detail::quote_ident("deleted_at", dialect) + " IS NULL";
+                has_sd_clause = true;
+            }
+        }
+        if (!has_sd_clause && where_builders_.empty()) return;
         sql += " WHERE ";
+        bool first_clause = true;
+        if (has_sd_clause) {
+            sql += sd_clause;
+            first_clause = false;
+        }
         for (std::size_t i = 0; i < where_builders_.size(); ++i) {
-            if (i > 0) sql += " AND ";
+            if (!first_clause) sql += " AND ";
             sql += where_builders_[i](params, dialect);
+            first_clause = false;
         }
     }
 
@@ -159,11 +252,30 @@ public:
         return copy;
     }
 
+    /// Includes soft-deleted rows (`deleted_at IS NOT NULL`) in query results.
+    [[nodiscard]] DbSet<T> with_deleted() const {
+        DbSet<T> copy = *this;
+        copy.include_deleted_ = true;
+        copy.only_deleted_ = false;
+        return copy;
+    }
+
+    /// Queries exclusively soft-deleted rows (`deleted_at IS NOT NULL`).
+    [[nodiscard]] DbSet<T> only_deleted() const {
+        DbSet<T> copy = *this;
+        copy.include_deleted_ = true;
+        copy.only_deleted_ = true;
+        return copy;
+    }
+
     // ---- SQL Compilation & Inspection ----
 
     [[nodiscard]] CompiledQuery to_sql() const;
     [[nodiscard]] CompiledQuery to_count_sql() const;
     [[nodiscard]] CompiledQuery to_delete_sql() const;
+
+    template <typename KeySelector>
+    [[nodiscard]] CompiledQuery to_aggregate_sql(std::string_view fn_name, const KeySelector& key) const;
 
     // ---- Query Execution ----
 
@@ -183,6 +295,20 @@ public:
         return where(std::move(expr)).count();
     }
 
+    // ---- SQL Aggregates (`SUM`, `AVG`, `MIN`, `MAX`) ----
+
+    template <typename KeySelector>
+    [[nodiscard]] double sum(const KeySelector& key) const;
+
+    template <typename KeySelector>
+    [[nodiscard]] std::optional<double> avg(const KeySelector& key) const;
+
+    template <typename KeySelector>
+    [[nodiscard]] std::optional<double> min(const KeySelector& key) const;
+
+    template <typename KeySelector>
+    [[nodiscard]] std::optional<double> max(const KeySelector& key) const;
+
     [[nodiscard]] bool any() const { return count() > 0; }
 
     template <query::IsExpr Expr>
@@ -201,6 +327,24 @@ public:
         return where(std::move(expr)).delete_where();
     }
 
+    // ---- Soft Delete & Restore (for models with `deleted_at`) ----
+
+    std::uint64_t soft_delete_now(std::int64_t id);
+    std::uint64_t soft_delete_where();
+
+    template <query::IsExpr Expr>
+    std::uint64_t soft_delete_where(Expr expr) {
+        return where(std::move(expr)).soft_delete_where();
+    }
+
+    std::uint64_t restore_now(std::int64_t id);
+    std::uint64_t restore_where();
+
+    template <query::IsExpr Expr>
+    std::uint64_t restore_where(Expr expr) {
+        return where(std::move(expr)).restore_where();
+    }
+
     // ---- Unit of Work Staging & Immediate Mutations ----
 
     void add(T& entity);
@@ -217,7 +361,7 @@ public:
 
 /**
  * @class DbContext
- * @brief Entity Framework-style database session managing `DbSet<T>` queries, atomic Unit of Work
+ * @brief Forge Data ORM database session managing `DbSet<T>` queries, atomic Unit of Work
  *        (`add`/`update`/`remove` + `save_changes()`), transactions, auto-schema creation, and migrations.
  *
  * When a `BlockingPool` is provided (e.g. via DI), every synchronous SQL driver call automatically
@@ -480,6 +624,20 @@ inline CompiledQuery DbSet<T>::to_delete_sql() const {
     const SqlDialect d = ctx_->dialect();
     CompiledQuery q;
     q.sql = "DELETE FROM " + detail::quote_ident(query::EntityMeta<T>::table_name, d);
+    append_where_sql(q.sql, q.params, d, /*apply_soft_delete=*/false);
+    return q;
+}
+
+template <typename T>
+template <typename KeySelector>
+inline CompiledQuery DbSet<T>::to_aggregate_sql(std::string_view fn_name, const KeySelector& key) const {
+    const SqlDialect d = ctx_->dialect();
+    const std::string col_name = resolve_column_name(key);
+    CompiledQuery q;
+    q.sql = "SELECT ";
+    q.sql.append(fn_name);
+    q.sql += "(" + detail::quote_ident(col_name, d) + ") FROM " +
+             detail::quote_ident(query::EntityMeta<T>::table_name, d);
     append_where_sql(q.sql, q.params, d);
     return q;
 }
@@ -509,7 +667,15 @@ inline std::optional<T> DbSet<T>::find(std::int64_t id) const {
     std::string sql = "SELECT " + SqlCompiler::build_select_columns<T>(d) +
                       " FROM " + detail::quote_ident(query::EntityMeta<T>::table_name, d) +
                       " WHERE " + detail::quote_ident("id", d) + " = " +
-                      detail::placeholder(1, d) + " LIMIT 1";
+                      detail::placeholder(1, d);
+    if constexpr (detail::has_soft_delete_column_v<T>) {
+        if (only_deleted_) {
+            sql += " AND " + detail::quote_ident("deleted_at", d) + " IS NOT NULL";
+        } else if (!include_deleted_) {
+            sql += " AND " + detail::quote_ident("deleted_at", d) + " IS NULL";
+        }
+    }
+    sql += " LIMIT 1";
     auto rows = ctx_->query_raw(sql, {SqlValue(id)});
     if (rows.empty()) return std::nullopt;
     return SqlCompiler::hydrate_entity<T>(rows.front());
@@ -521,6 +687,95 @@ inline std::size_t DbSet<T>::count() const {
     auto rows = ctx_->query_raw(compiled.sql, compiled.params);
     if (rows.empty() || rows.front().empty()) return 0;
     return static_cast<std::size_t>(rows.front().at(0).as_int64());
+}
+
+template <typename T>
+template <typename KeySelector>
+inline double DbSet<T>::sum(const KeySelector& key) const {
+    auto compiled = to_aggregate_sql("SUM", key);
+    auto rows = ctx_->query_raw(compiled.sql, compiled.params);
+    if (rows.empty() || rows.front().empty() || rows.front().at(0).is_null()) return 0.0;
+    return rows.front().at(0).as_double();
+}
+
+template <typename T>
+template <typename KeySelector>
+inline std::optional<double> DbSet<T>::avg(const KeySelector& key) const {
+    auto compiled = to_aggregate_sql("AVG", key);
+    auto rows = ctx_->query_raw(compiled.sql, compiled.params);
+    if (rows.empty() || rows.front().empty() || rows.front().at(0).is_null()) return std::nullopt;
+    return rows.front().at(0).as_double();
+}
+
+template <typename T>
+template <typename KeySelector>
+inline std::optional<double> DbSet<T>::min(const KeySelector& key) const {
+    auto compiled = to_aggregate_sql("MIN", key);
+    auto rows = ctx_->query_raw(compiled.sql, compiled.params);
+    if (rows.empty() || rows.front().empty() || rows.front().at(0).is_null()) return std::nullopt;
+    return rows.front().at(0).as_double();
+}
+
+template <typename T>
+template <typename KeySelector>
+inline std::optional<double> DbSet<T>::max(const KeySelector& key) const {
+    auto compiled = to_aggregate_sql("MAX", key);
+    auto rows = ctx_->query_raw(compiled.sql, compiled.params);
+    if (rows.empty() || rows.front().empty() || rows.front().at(0).is_null()) return std::nullopt;
+    return rows.front().at(0).as_double();
+}
+
+template <typename T>
+inline std::uint64_t DbSet<T>::soft_delete_now(std::int64_t id) {
+    static_assert(detail::has_soft_delete_column_v<T>,
+                  "soft_delete_now() requires model T to declare a 'deleted_at' field in GOFORGE_MODEL.");
+    const SqlDialect d = ctx_->dialect();
+    std::vector<SqlValue> params;
+    params.push_back(detail::make_soft_delete_stamp<T>());
+    params.push_back(SqlValue(id));
+    std::string sql = "UPDATE " + detail::quote_ident(query::EntityMeta<T>::table_name, d) +
+                      " SET " + detail::quote_ident("deleted_at", d) + " = " + detail::placeholder(1, d) +
+                      " WHERE " + detail::quote_ident("id", d) + " = " + detail::placeholder(2, d) +
+                      " AND " + detail::quote_ident("deleted_at", d) + " IS NULL";
+    return ctx_->execute_raw(sql, params).rows_affected;
+}
+
+template <typename T>
+inline std::uint64_t DbSet<T>::soft_delete_where() {
+    static_assert(detail::has_soft_delete_column_v<T>,
+                  "soft_delete_where() requires model T to declare a 'deleted_at' field in GOFORGE_MODEL.");
+    const SqlDialect d = ctx_->dialect();
+    std::vector<SqlValue> params;
+    params.push_back(detail::make_soft_delete_stamp<T>());
+    std::string sql = "UPDATE " + detail::quote_ident(query::EntityMeta<T>::table_name, d) +
+                      " SET " + detail::quote_ident("deleted_at", d) + " = " + detail::placeholder(1, d);
+    append_where_sql(sql, params, d, /*apply_soft_delete=*/true);
+    return ctx_->execute_raw(sql, params).rows_affected;
+}
+
+template <typename T>
+inline std::uint64_t DbSet<T>::restore_now(std::int64_t id) {
+    static_assert(detail::has_soft_delete_column_v<T>,
+                  "restore_now() requires model T to declare a 'deleted_at' field in GOFORGE_MODEL.");
+    const SqlDialect d = ctx_->dialect();
+    std::string sql = "UPDATE " + detail::quote_ident(query::EntityMeta<T>::table_name, d) +
+                      " SET " + detail::quote_ident("deleted_at", d) + " = NULL" +
+                      " WHERE " + detail::quote_ident("id", d) + " = " + detail::placeholder(1, d) +
+                      " AND " + detail::quote_ident("deleted_at", d) + " IS NOT NULL";
+    return ctx_->execute_raw(sql, {SqlValue(id)}).rows_affected;
+}
+
+template <typename T>
+inline std::uint64_t DbSet<T>::restore_where() {
+    static_assert(detail::has_soft_delete_column_v<T>,
+                  "restore_where() requires model T to declare a 'deleted_at' field in GOFORGE_MODEL.");
+    const SqlDialect d = ctx_->dialect();
+    std::vector<SqlValue> params;
+    std::string sql = "UPDATE " + detail::quote_ident(query::EntityMeta<T>::table_name, d) +
+                      " SET " + detail::quote_ident("deleted_at", d) + " = NULL";
+    DbSet<T> deleted_scope = only_deleted();
+    deleted_scope.append_where_sql(sql, params, d, /*apply_soft_delete=*/false);
+    return ctx_->execute_raw(sql, params).rows_affected;
 }
 
 template <typename T>

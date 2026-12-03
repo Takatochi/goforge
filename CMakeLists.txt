@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(goforge VERSION 0.5.1 LANGUAGES C CXX)
+project(goforge VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,7 @@ endif()
 option(GOFORGE_BUILD_TESTS "Build goforge unit and integration tests" ${GOFORGE_IS_TOP_LEVEL})
 option(GOFORGE_BUILD_EXAMPLES "Build goforge example applications" ${GOFORGE_IS_TOP_LEVEL})
 option(GOFORGE_BUILD_BENCHMARKS "Build goforge HTTP performance benchmarks" ${GOFORGE_IS_TOP_LEVEL})
+option(GOFORGE_BUILD_TOOLS "Build goforge CLI tools (forge)" ${GOFORGE_IS_TOP_LEVEL})
 option(GOFORGE_ENABLE_SQLITE "Enable embedded SQLite 3 driver for goforge::data ORM" ON)
 option(GOFORGE_INSTALL "Generate install target and CMake package config for goforge (for vcpkg/Conan/system install)" OFF)
 set(GOFORGE_LOCAL_GORUN_DIR "" CACHE PATH "Optional local path to gorun repository (auto-detects ../Rutine if present)")
@@ -159,6 +160,27 @@ if(GOFORGE_BUILD_TESTS)
     add_executable(goforge_stage8_live_ui_tests tests/test_stage8_live_ui.cpp)
     target_link_libraries(goforge_stage8_live_ui_tests PRIVATE goforge::goforge)
     add_test(NAME goforge_stage8_live_ui_tests COMMAND goforge_stage8_live_ui_tests)
+
+    add_executable(goforge_stage9_config_web_tests tests/test_stage9_config_and_web.cpp)
+    target_link_libraries(goforge_stage9_config_web_tests PRIVATE goforge::goforge)
+    add_test(NAME goforge_stage9_config_web_tests COMMAND goforge_stage9_config_web_tests)
+
+    add_executable(goforge_stage10_platform_kit_tests tests/test_stage10_platform_kit.cpp)
+    target_link_libraries(goforge_stage10_platform_kit_tests PRIVATE goforge::goforge)
+    add_test(NAME goforge_stage10_platform_kit_tests COMMAND goforge_stage10_platform_kit_tests)
+
+    add_executable(goforge_stage11_realtime_client_tests tests/test_stage11_realtime_client.cpp)
+    target_link_libraries(goforge_stage11_realtime_client_tests PRIVATE goforge::goforge)
+    add_test(NAME goforge_stage11_realtime_client_tests COMMAND goforge_stage11_realtime_client_tests)
+
+    add_executable(goforge_stage12_openapi_orm_cli_tests tests/test_stage12_openapi_orm_cli.cpp)
+    target_link_libraries(goforge_stage12_openapi_orm_cli_tests PRIVATE goforge::goforge)
+    add_test(NAME goforge_stage12_openapi_orm_cli_tests COMMAND goforge_stage12_openapi_orm_cli_tests)
+endif()
+
+if(GOFORGE_BUILD_TOOLS)
+    add_executable(forge tools/forge_cli.cpp)
+    target_link_libraries(forge PRIVATE goforge::goforge)
 endif()
 
 if(GOFORGE_BUILD_EXAMPLES)

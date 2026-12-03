@@ -2,7 +2,7 @@
 
 /**
  * @file router.hpp
- * @brief Gin-style segment radix/trie `Router` and `RouteGroup` supporting static paths,
+ * @brief Forge Router segment radix/trie `Router` and `RouteGroup` supporting static paths,
  *        named parameters (`:id`), catch-all wildcards (`*filepath`), nested middleware chains,
  *        `405 Method Not Allowed` with `Allow` header, and compile-time DI-injected handlers.
  */
@@ -341,8 +341,18 @@ public:
 };
 
 /**
+ * @struct RouteInfo
+ * @brief Registered route metadata exposed by `Router::routes()` for OpenAPI 3.1 generation & CLI inspection.
+ */
+struct RouteInfo {
+    std::string method;
+    std::string path;
+    std::vector<std::string> path_params;
+};
+
+/**
  * @class Router
- * @brief Gin-style HTTP router with segment trie matching, route groups, global/group middleware,
+ * @brief Forge Router HTTP router with segment trie matching, route groups, global/group middleware,
  *        automatic `404`/`405` handling, and per-request `ServiceScope` DI execution.
  */
 class Router {
@@ -351,6 +361,7 @@ class Router {
     std::unordered_map<std::string, std::unique_ptr<detail::TrieNode>> trees_;
     std::vector<HandlerFunc> global_middlewares_;
     HandlerFunc no_route_handler_;
+    std::vector<RouteInfo> routes_;
 
     void add_route(std::string_view method,
                    std::string_view full_path,
@@ -363,6 +374,7 @@ class Router {
 
         auto segs = detail::split_path_segments(full_path);
         detail::TrieNode* cur = root.get();
+        std::vector<std::string> captured_params;
 
         for (std::size_t i = 0; i < segs.size(); ++i) {
             std::string_view seg = segs[i];
@@ -377,6 +389,7 @@ class Router {
                 if (name.empty()) {
                     throw std::invalid_argument("Wildcard segment requires a name in route: " + std::string(full_path));
                 }
+                captured_params.push_back(name);
                 if (!cur->wildcard_child) {
                     cur->wildcard_name = std::move(name);
                     cur->wildcard_child = std::make_unique<detail::TrieNode>();
@@ -389,6 +402,7 @@ class Router {
                 if (name.empty()) {
                     throw std::invalid_argument("Parameter segment requires a name in route: " + std::string(full_path));
                 }
+                captured_params.push_back(name);
                 if (!cur->param_child) {
                     cur->param_name = std::move(name);
                     cur->param_child = std::make_unique<detail::TrieNode>();
@@ -417,10 +431,32 @@ class Router {
 
         cur->has_handler = true;
         cur->chain = std::move(chain);
+
+        std::string norm_path = detail::join_paths("", full_path);
+        bool updated = false;
+        for (auto& ri : routes_) {
+            if (ri.method == method && ri.path == norm_path) {
+                ri.path_params = captured_params;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            routes_.push_back(RouteInfo{
+                std::string(method),
+                std::move(norm_path),
+                std::move(captured_params)
+            });
+        }
     }
 
 public:
     Router() = default;
+
+    /// Returns all registered routes in registration order (used by OpenAPI 3.1 & diagnostics).
+    [[nodiscard]] const std::vector<RouteInfo>& routes() const noexcept {
+        return routes_;
+    }
 
     /// Appends a global middleware executed for every route (including 404/405).
     Router& use(HandlerFunc mw) {

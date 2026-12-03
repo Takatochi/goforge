@@ -6,7 +6,7 @@
  *        validation primitives powered by `nlohmann/json`.
  *
  * Provides:
- * - `goforge::Json` (alias for `nlohmann::json`) and `goforge::H` (Gin-style object map builder)
+ * - `goforge::Json` (alias for `nlohmann::json`) and `goforge::H` (Forge Router object map builder)
  * - Automatic `std::optional<T>` serialization/deserialization (`null` <-> `std::nullopt`)
  * - `GOFORGE_JSON_DTO(Type, fields...)` for strict DTOs (missing field -> 400 Bad Request)
  * - `GOFORGE_JSON_DTO_DEFAULT(Type, fields...)` for partial/PATCH DTOs using struct defaults
@@ -63,7 +63,7 @@ namespace goforge {
 /// Primary JSON value type (`nlohmann::json`).
 using Json = nlohmann::json;
 
-/// Gin-style shorthand for building inline JSON objects: `goforge::H{{"status", "ok"}, {"count", 42}}`.
+/// Forge Router shorthand for building inline JSON objects: `goforge::H{{"status", "ok"}, {"count", 42}}`.
 using H = nlohmann::json;
 
 /**

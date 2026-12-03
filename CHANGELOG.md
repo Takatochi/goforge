@@ -2,6 +2,77 @@
 
 All notable changes to `goforge` are documented in this file.
 
+## [v1.0.0] - 2026-12-03
+
+### Added
+- **Zero-Tool Auto OpenAPI 3.1.0 & Offline Forge API Explorer (`include/goforge/web/openapi.hpp`, `web/router.hpp`, `web_app.hpp` — Stage 12):**
+  - Added `Router::routes()` / `WebApp::routes()` route introspection (`RouteInfo` with method, normalized path, and captured `:param`/`*wildcard` names) with automatic route-override deduplication.
+  - Added compile-time JSON Schema 2020-12 generator `goforge::openapi::schema_for<Model>()` from `GOFORGE_MODEL` / `GOFORGE_MODEL_TABLE` metadata (mapping `std::optional<T>` to nullable `[type, "null"]` and auto-populating `required`).
+  - Added `OpenApiBuilder` (`info()`, `register_model<M>()`, `register_schema()`, `add_bearer_security()`, `annotate()`, `build()`, `mount()`, `mount_shared()`) and `WebApp::openapi()` / `WebApp::mount_openapi("/openapi.json", "/docs")` serving a zero-CDN interactive dark API Explorer.
+- **Forge Data ORM SQL Aggregates & Automatic Soft Deletes (`include/goforge/data/db_context.hpp` — Stage 12):**
+  - Added parameterized SQL aggregate methods on `DbSet<T>`: `to_aggregate_sql()`, `sum()`, `avg()`, `min()`, and `max()` across SQLite, PostgreSQL, and MySQL.
+  - Added zero-macro compile-time `deleted_at` soft-delete detection (supports both ISO-8601 UTC `std::optional<std::string>` and Unix-epoch `std::optional<std::int64_t>`): default queries filter `"deleted_at" IS NULL`; added `with_deleted()`, `only_deleted()`, `soft_delete_now()`, `soft_delete_where()`, `restore_now()`, and `restore_where()`.
+- **Official Native C++20 `forge` CLI (`tools/forge_cli.cpp` — Stage 12):**
+  - Added `forge` executable target (`GOFORGE_BUILD_TOOLS=ON`) with `forge version`, `forge list`, `forge new <template> <dir> [--name=<proj>] [--force]`, `forge config check <file> [--prefix=APP_]` (with automatic `Secret` redaction), and `forge doctor`.
+- **Stage 12 Test Suite (`tests/test_stage12_openapi_orm_cli.cpp`) & Docs:**
+  - Added 4 comprehensive tests covering SQL aggregates, ISO-8601 & Unix-epoch soft deletes/restore, Auto OpenAPI 3.1 + offline Explorer, and standalone safe `mount()` (**67 tests across 12 suites**).
+  - Added dedicated `docs/openapi-cli.html` (23-page documentation portal) and regenerated `single_include/goforge/goforge.hpp` (**31 inlined headers**).
+
+## [v0.8.0] - 2026-12-03
+
+### Added
+- **URL-Encoded Forms & RFC 7578 Multipart File Upload Parser (`include/goforge/web/forms.hpp` — Stage 11):**
+  - Added `parse_urlencoded_form()`, `extract_multipart_boundary()`, `parse_multipart_form()`, `UploadedFile`, and `MultipartForm` (`field()`, `file()`, `files_named()`), binary-safe with embedded NUL preservation.
+  - Added `HttpContext::form_fields()` and `HttpContext::multipart()` helpers.
+- **Cooperative SSE & Streaming Responses (`include/goforge/http/http_types.hpp`, `http/http_server.hpp`, `web/context.hpp` — Stage 11):**
+  - Added `StreamWriter` (`write()`, `write_sse()`, `write_sse_comment()`), `HttpResponse::stream_fn`, `serialize_headers_only()`, zero-socket unit-test helper `HttpResponse::capture_stream()`, and `HttpContext::sse()` / `HttpContext::stream()`.
+  - Upgraded `HttpServer::handle_connection()` to flush headers immediately and execute streaming callbacks cooperatively on the connection's `gorun` fiber.
+- **Native `gorun::net` Async `HttpClient` (`include/goforge/http/http_client.hpp` — Stage 11):**
+  - Zero-dependency outbound HTTP/1.1 client built directly on `gorun::net::TcpStream` (no libcurl, no Asio) with `get()`, `post_json()`, `put_json()`, `del()`, `send()`, `localhost` fast-path + `getaddrinfo` DNS, `Content-Length`, `Transfer-Encoding: chunked`, and EOF decoding.
+- **Forge Pulse Real-Time SSE Push (`include/goforge/web/live.hpp`, `web_app.hpp` — Stage 11):**
+  - Added `Component::enable_sse_push()`, automatic `GET /__goforge/live/stream?sid=<id>` SSE endpoint in `LiveEngine::mount_runtime()`, `EventSource` live DOM morphing in `kLiveClientJs`, `LiveEngine::push_update()`, `LiveEngine::broadcast_update()`, and `WebApp::pulse_engine()`.
+- **Stage 11 Test Suite (`tests/test_stage11_realtime_client.cpp`) & Docs:**
+  - Added 4 tests covering URL-encoded & multipart file uploads, live TCP `HttpClient` + SSE streaming, zero-socket `capture_stream()`, and Forge Pulse real-time SSE `broadcast_update()` (**63 tests across 11 suites**).
+  - Added dedicated `docs/realtime-client.html` (22-page documentation portal) and regenerated `single_include/goforge/goforge.hpp` (**30 inlined headers**).
+
+## [v0.7.0] - 2026-12-03
+
+### Added
+- **Forge Security Kit (`include/goforge/security/crypto.hpp` — Stage 10):**
+  - Zero-dependency pure C++20 FIPS 180-4 SHA-256 (`sha256_bytes`, `sha256_hex`), RFC 2104 HMAC-SHA256 (`hmac_sha256_bytes`, `hmac_sha256_hex`), timing-safe `constant_time_equal`, RFC 4648 Base64URL (`base64url_encode`, `base64url_decode`), and webhook signature verifier (`verify_hmac_signature`).
+  - Stateless HS256 `JwtEngine` with mandatory `purpose`-claim isolation, expiry checks, and ready-to-mount `bearer_middleware(expected_purpose, required_role)` (`401`/`403`).
+  - Stateless HMAC-bound `CsrfGuard` + mutating-verb CSRF middleware (`403`).
+- **Forge Bus (`include/goforge/event_bus.hpp` — Stage 10):**
+  - Fiber-backed in-process Pub/Sub `EventBus` on `gorun::Channel` supporting both strongly-typed C++ events (`publish<E>`) and string-topic JSON events (`publish_topic`), subscriber panic isolation, `unsubscribe`, and deterministic graceful draining on `Lifecycle` stop.
+- **Forge Cache (`include/goforge/cache.hpp` — Stage 10):**
+  - Cooperative fiber-safe O(1) LRU + per-entry TTL `MemoryCache<K, V>` (`JsonCache`, `StringCache`) with `get_or_set()`, `purge_expired()`, and lock-free `hits()` / `misses()` / `evictions()` / `hit_rate()` metrics.
+- **Forge Scheduler (`include/goforge/scheduler.hpp` — Stage 10):**
+  - Periodic background job runner (`Scheduler::every()`, `WebApp::every()`) built on `gorun::select` with fault isolation, per-job `runs`/`failures`/`last_duration_us` stats, and sub-millisecond graceful cancellation via `Lifecycle`.
+- **Stage 10 Test Suite (`tests/test_stage10_platform_kit.cpp`) & Docs:**
+  - Added 4 comprehensive tests covering all 4 new subsystems (**59 tests across 10 suites**).
+  - Added dedicated `docs/platform-kit.html` (21-page documentation portal) and regenerated `single_include/goforge/goforge.hpp` (**28 inlined headers**).
+
+## [v0.6.0] - 2026-12-03
+
+### Added
+- **Forge Config (`include/goforge/config.hpp` — Stage 9):**
+  - Layered configuration builder (`Config::builder()`) with strict precedence: Defaults < JSON file < Profile override (`config.<env>.json`) < `.env` file (`#` comments, `export`, quotes, `${VAR}` interpolation, `__` nesting) < Environment variables (`APP_HTTP__PORT`) < CLI flags (`--http.port=9090`, `--no-debug`) < programmatic `.set()`.
+  - Built-in `goforge::Secret` redacted type (prints `"[REDACTED]"` in `std::ostream`, JSON, and `Config::dump_safe()`, which also auto-redacts sensitive keys like `secret`/`password`/`token`/`dsn`).
+  - Typed section binding (`cfg.bind<Section>("section")`) with automatic `.validate()` fail-fast checks, `cfg.register_section<Section>(builder, path)`, and `WebApp::from_config(cfg)` auto-wiring.
+- **HTTP Essentials (`web/cookies.hpp`, `web/static_files.hpp`, `web/middleware.hpp` — Stage 9):**
+  - RFC 6265 multi-cookie support (`HttpResponse::set_cookies`, `HttpContext::cookie()`, `cookie_or()`, `set_cookie()`, `clear_cookie()`).
+  - Safe static asset server (`WebApp::serve_static()`, `make_static_handler()`) with built-in MIME map, path-traversal protection (`403`), `Cache-Control`, and weak `ETag` (`304 Not Modified`).
+  - Production middleware: `cors(CorsConfig)` (preflight `OPTIONS 204` + `Vary: Origin`), `security_headers(SecurityHeadersConfig)`, `request_id()` (`X-Request-Id`), and `rate_limit_rps(RateLimitRpsConfig)` (bounded per-IP/key token bucket with `429` + `Retry-After` + `X-RateLimit-Remaining`).
+- **Original `goforge` Subsystem Identity (100% Backwards-Compatible):**
+  - Added primary namespaces **`goforge::tpl`** (Forge Templates with `.forge.html` primary resolution + full `.blade.html` compatibility) and **`goforge::pulse`** (Forge Pulse fiber-backed reactive UI with full `goforge::live` compatibility), plus `WebApp::templates()` and `WebApp::pulse<Comp, Deps...>()`.
+- **Stage 9 Test Suite (`tests/test_stage9_config_and_web.cpp`):**
+  - Added 4 comprehensive tests covering layered config, `Secret` redaction, `WebApp::from_config()`, `.forge.html` + Forge Pulse, multi-cookies, static ETag/`304`/traversal `403`, CORS, security headers, `X-Request-Id`, and token-bucket RPS rate limiting (**55 tests across 9 suites**).
+- **Documentation Portal Expanded to 20 Pages:**
+  - Added dedicated `docs/config.html` and rebranded `README.md`, `docs/`, and packaging metadata around `goforge`'s own cohesive C++20 identity (**Forge Config**, **Forge Wire**, **Forge Router**, **Forge Query & Data**, **Forge Templates**, **Forge Pulse**).
+
+### Changed
+- Regenerated `single_include/goforge/goforge.hpp` (**24 inlined headers**).
+
 ## [v0.5.1] - 2026-12-02
 
 ### Added

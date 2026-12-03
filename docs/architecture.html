@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Architecture &amp; Request Lifecycle — goforge v0.5.1 Docs</title>
+  <title>Architecture &amp; Request Lifecycle — goforge v1.0.0 Docs</title>
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,7 +15,7 @@
   <aside id="gf-sidebar" class="sidebar"></aside>
 
   <main class="content">
-    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Prologue &amp; Getting Started</span> / <strong>Architecture &amp; Lifecycle</strong></div>
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Prologue &amp; Getting Started</span> / <strong>Architecture &amp; Lifecycle</strong></div>
 
     <div class="page-hero">
       <div class="badges">
@@ -27,7 +27,7 @@
       <h1>Application Architecture &amp; Request Lifecycle</h1>
       <p>
         Understand exactly how a TCP byte enters <code>goforge</code> and leaves as an HTTP response, how to structure
-        enterprise services using Clean Architecture and Uber Fx-style DI modules, and how to uphold all five SOLID principles in C++20.
+        enterprise services using Clean Architecture and Forge Wire DI modules, and how to uphold all five SOLID principles in C++20.
       </p>
     </div>
 
@@ -78,14 +78,14 @@
             <tr><td><code>internal/services/</code></td><td>Domain services &amp; stateless engines (Auth, Idempotency, Double-Entry Ledger, Circuit Breaker Router).</td><td><code>entities/</code>, <code>config/</code>, <code>pkg/</code></td></tr>
             <tr><td><code>internal/usecases/</code></td><td>Application orchestration (<code>IPaymentUseCase</code>, <code>ICheckoutUseCase</code>) coordinating repos, services, and events.</td><td><code>entities/</code>, <code>services/</code> interfaces</td></tr>
             <tr><td><code>internal/controllers/</code></td><td>Thin transport adapters: <code>http/</code> (REST + Swagger) and <code>live/</code> (<code>BladeComponent</code> pages + <code>views/*.blade.html</code>).</td><td><code>usecases/</code> interfaces, <code>goforge::web</code></td></tr>
-            <tr><td><code>internal/app/</code></td><td>Composition root (<code>app.hpp</code>): wires all Fx-style DI modules and registers <code>Lifecycle</code> hooks in strict boot order.</td><td>All layers (composition root only)</td></tr>
+            <tr><td><code>internal/app/</code></td><td>Composition root (<code>app.hpp</code>): wires all modular DI modules and registers <code>Lifecycle</code> hooks in strict boot order.</td><td>All layers (composition root only)</td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <section id="modular-di">
-      <h2>3. Fx-Style Modular Composition Pattern</h2>
+      <h2>3. Modular DI Composition Pattern</h2>
       <p>Split your composition root into small, focused <code>configure_*_module(goforge::AppBuilder&amp;)</code> functions so tests can swap any module cleanly:</p>
       <pre><code class="lang-cpp">inline void configure_storage_module(goforge::AppBuilder&amp; b) {
     b.provide_as&lt;goforge::data::IDbDriver&gt;([](const StorageSection&amp; st) -&gt; std::shared_ptr&lt;goforge::data::IDbDriver&gt; {
@@ -155,7 +155,7 @@ inline std::unique_ptr&lt;goforge::App&gt; build_app(const Config&amp; cfg) {
 
     <nav id="gf-page-nav" class="page-nav"></nav>
     <footer>
-      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
       <div><a href="./index.html">Home</a> &bull; <a href="./templates.html">Starter Templates</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
     </footer>
   </main>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Internals, Microsecond Anatomy &amp; Benchmarks — goforge v0.5.1 Docs</title>
+  <title>Internals, Microsecond Anatomy &amp; Benchmarks — goforge v1.0.0 Docs</title>
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,7 +15,7 @@
   <aside id="gf-sidebar" class="sidebar"></aside>
 
   <main class="content">
-    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Production &amp; Performance</span> / <strong>11. Internals &amp; Microsecond Benchmarks</strong></div>
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Production &amp; Performance</span> / <strong>11. Internals &amp; Microsecond Benchmarks</strong></div>
 
     <div class="page-hero">
       <div class="badges">
@@ -192,7 +192,7 @@
           <tbody>
             <tr><td>1</td><td><code>goforge/json.hpp</code></td><td>always</td><td>Typed JSON, <code>std::optional</code> ADL, <code>GOFORGE_JSON_DTO*</code></td></tr>
             <tr><td>2</td><td><code>goforge/query.hpp</code></td><td>always</td><td>LINQ <code>QuerySeq</code>, Expression Trees, <code>GOFORGE_MODEL_TABLE</code></td></tr>
-            <tr><td>3</td><td><code>goforge/di.hpp</code></td><td>always</td><td>Fx-style DI container, lifetimes, graph validation</td></tr>
+            <tr><td>3</td><td><code>goforge/di.hpp</code></td><td>always</td><td>modular DI container, lifetimes, graph validation</td></tr>
             <tr><td>4</td><td><code>goforge/lifecycle.hpp</code></td><td>always</td><td>FIFO/LIFO hooks + automatic rollback</td></tr>
             <tr><td>5</td><td><code>goforge/blocking_pool.hpp</code></td><td>always</td><td>OS <code>std::jthread</code> pool bridged to <code>gorun::Channel</code></td></tr>
             <tr><td>6</td><td><code>goforge/app.hpp</code></td><td>always</td><td><code>AppBuilder</code>, <code>App</code>, <code>run_until_signal()</code></td></tr>
@@ -201,7 +201,7 @@
             <tr><td>9</td><td><code>goforge/web/extractors.hpp</code></td><td>always</td><td><code>Body</code>, <code>Path</code>, <code>Query</code>, <code>Header</code>, <code>ApiResponse</code>, <code>Result</code></td></tr>
             <tr><td>10</td><td><code>goforge/web/router.hpp</code></td><td>always</td><td>Segment Trie <code>Router</code>, <code>RouteGroup</code>, DI handler adapter</td></tr>
             <tr><td>11</td><td><code>goforge/web/middleware.hpp</code></td><td>always</td><td><code>recovery</code>, <code>request_logger</code>, <code>timeout</code>, <code>rate_limit</code>, <code>bearer_auth</code></td></tr>
-            <tr><td>12</td><td><code>goforge/web/blade.hpp</code></td><td>always</td><td>Laravel Blade AST compiler &amp; hot-reload engine</td></tr>
+            <tr><td>12</td><td><code>goforge/web/blade.hpp</code></td><td>always</td><td>Forge Templates AST compiler &amp; hot-reload engine</td></tr>
             <tr><td>13</td><td><code>goforge/web/live.hpp</code></td><td>always</td><td>Livewire <code>Component</code>, <code>BladeComponent</code>, <code>LiveEngine</code>, <code>live.js</code></td></tr>
             <tr><td>14</td><td><code>goforge/obs/logger.hpp</code></td><td>always</td><td>RFC-8259 <code>StructuredLogger</code></td></tr>
             <tr><td>15</td><td><code>goforge/obs/metrics.hpp</code></td><td>always</td><td>Lock-free <code>MetricsRegistry</code> &amp; <code>HealthRegistry</code></td></tr>
@@ -218,7 +218,7 @@
 
     <nav id="gf-page-nav" class="page-nav"></nav>
     <footer>
-      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
       <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
     </footer>
   </main>

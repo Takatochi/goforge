@@ -2,7 +2,7 @@
 
 /**
  * @file query.hpp
- * @brief Fluent C# / EF-style Query Engine (`goforge::query`) with Compile-Time Expression Trees (AST),
+ * @brief Fluent C# / Forge Data Query Engine (`goforge::query`) with Compile-Time Expression Trees (AST),
  *        member-pointer selectors, `it` placeholder expressions, opt-in short lambda macros (`GF_FN`),
  *        entity column reflection (`GOFORGE_MODEL`), and JSON-ready pagination (`Page<T>`).
  *
@@ -701,7 +701,7 @@ class OrderedQuerySeq;
 
 /**
  * @class QuerySeq
- * @brief Fluent C# / EF-style in-memory query builder accepting compile-time AST expressions
+ * @brief Fluent C# / Forge Data in-memory query builder accepting compile-time AST expressions
  *        (`col(&User::age) >= 18`, `it > 10`), member pointers (`&User::name`), or callables (`GF_FN`).
  */
 template <typename T>

@@ -2,7 +2,7 @@
 
 /**
  * @file blade.hpp
- * @brief Laravel Blade-style HTML template engine (`goforge::blade`) for C++20/23.
+ * @brief Forge Templates-style HTML template engine (`goforge::blade`) for C++20/23.
  *
  * Supports:
  * - Escaped echo `{{ expr }}` (auto XSS-escaped) and raw echo `{!! expr !!}`
@@ -690,7 +690,7 @@ struct BladeTemplate {
 
 /**
  * @class BladeEngine
- * @brief Compiled Laravel Blade-style template engine with layout inheritance (`@extends`/`@section`/`@yield`),
+ * @brief Compiled Forge Templates-style template engine with layout inheritance (`@extends`/`@section`/`@yield`),
  *        partials (`@include`), in-memory registration, and optional filesystem `.blade.html` hot-reload.
  */
 class BladeEngine {
@@ -722,10 +722,17 @@ class BladeEngine {
     [[nodiscard]] std::filesystem::path resolve_template_path(std::string_view name) const {
         std::string rel(name);
         std::replace(rel.begin(), rel.end(), '.', '/');
-        if (!rel.ends_with(".blade.html") && !rel.ends_with(".html")) {
-            rel += ".blade.html";
+        if (rel.ends_with(".forge.html") || rel.ends_with(".blade.html") || rel.ends_with(".html")) {
+            return views_dir_ / rel;
         }
-        return views_dir_ / rel;
+        std::error_code ec;
+        auto forge_path = views_dir_ / (rel + ".forge.html");
+        if (std::filesystem::exists(forge_path, ec)) return forge_path;
+        auto blade_path = views_dir_ / (rel + ".blade.html");
+        if (std::filesystem::exists(blade_path, ec)) return blade_path;
+        auto html_path = views_dir_ / (rel + ".html");
+        if (std::filesystem::exists(html_path, ec)) return html_path;
+        return forge_path;
     }
 
     [[nodiscard]] BladeTemplate load_template(const std::string& name) const {
@@ -925,10 +932,18 @@ public:
         return render_template_obj(load_template(name), data);
     }
 
-    /// Compiles and renders an inline Blade string directly (ideal for one-off views or Live components).
-    [[nodiscard]] std::string render_string(std::string_view blade_source, const Json& data = Json::object()) const {
-        return render_template_obj(compile_source(blade_source), data);
+    /// Compiles and renders an inline Forge template string directly.
+    [[nodiscard]] std::string render_string(std::string_view template_source, const Json& data = Json::object()) const {
+        return render_template_obj(compile_source(template_source), data);
     }
 };
 
 } // namespace goforge::blade
+
+/// Primary Forge Templates namespace (`goforge::tpl`) with full compatibility for `goforge::blade`.
+namespace goforge::tpl {
+using TemplateEngine = blade::BladeEngine;
+using TemplateError  = blade::BladeError;
+using CompiledTemplate = blade::BladeTemplate;
+using blade::escape_html;
+} // namespace goforge::tpl

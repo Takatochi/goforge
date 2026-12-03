@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Getting Started &amp; Installation — goforge v0.5.1 Docs</title>
+  <title>Getting Started &amp; Installation — goforge v1.0.0 Docs</title>
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,7 +15,7 @@
   <aside id="gf-sidebar" class="sidebar"></aside>
 
   <main class="content">
-    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Prologue &amp; Getting Started</span> / <strong>Getting Started &amp; Installation</strong></div>
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Prologue &amp; Getting Started</span> / <strong>Getting Started &amp; Installation</strong></div>
 
     <div class="page-hero">
       <div class="badges">
@@ -27,7 +27,7 @@
       <h1>Getting Started with <code>goforge</code></h1>
       <p>
         Everything you need to go from an empty folder to a high-concurrency C++20 web service with DI, SQLite ORM,
-        Laravel Blade templates, and Livewire UI in under five minutes.
+        Forge Templates templates, and Forge Pulse UI in under five minutes.
       </p>
     </div>
 
@@ -48,7 +48,7 @@
     </section>
 
     <section id="installation">
-      <h2>2. Six Ways to Install <code>goforge v0.5.1</code></h2>
+      <h2>2. Six Ways to Install <code>goforge v1.0.0</code></h2>
       <div data-tab-group>
         <div class="tab-bar">
           <button type="button" class="tab-btn active" data-tab="fetch">1. CMake FetchContent</button>
@@ -60,7 +60,7 @@
         </div>
 
         <div data-tab-panel="fetch">
-          <p><strong>Recommended for CMake projects</strong> &mdash; automatically fetches <code>goforge v0.5.1</code>, <code>gorun v0.4.0</code>, <code>nlohmann/json v3.11.3</code>, and embedded SQLite 3:</p>
+          <p><strong>Recommended for CMake projects</strong> &mdash; automatically fetches <code>goforge v1.0.0</code>, <code>gorun v0.4.0</code>, <code>nlohmann/json v3.11.3</code>, and embedded SQLite 3:</p>
           <pre><code>cmake_minimum_required(VERSION 3.20)
 project(my_service LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -73,7 +73,7 @@ include(FetchContent)
 FetchContent_Declare(
     goforge
     GIT_REPOSITORY https://github.com/Takatochi/goforge.git
-    GIT_TAG        v0.5.1
+    GIT_TAG        v1.0.0
 )
 FetchContent_MakeAvailable(goforge)
 
@@ -85,7 +85,7 @@ target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
           <p>Drop in 3 single-header files with zero CMake required:</p>
           <pre><code>mkdir -p include/goforge include/gorun include/nlohmann
 curl -fLo include/goforge/goforge.hpp \
-  https://raw.githubusercontent.com/Takatochi/goforge/v0.5.1/single_include/goforge/goforge.hpp
+  https://raw.githubusercontent.com/Takatochi/goforge/v1.0.0/single_include/goforge/goforge.hpp
 curl -fLo include/gorun/gorun.hpp \
   https://raw.githubusercontent.com/Takatochi/gorun/v0.4.0/single_include/gorun/gorun.hpp
 curl -fLo include/nlohmann/json.hpp \
@@ -103,19 +103,19 @@ cl /std:c++20 /O2 /EHsc /Iinclude src/main.cpp ws2_32.lib mswsock.lib</code></pr
           <pre><code>git submodule add https://github.com/Takatochi/gorun.git external/gorun
 git -C external/gorun checkout v0.4.0
 git submodule add https://github.com/Takatochi/goforge.git external/goforge
-git -C external/goforge checkout v0.5.1</code></pre>
+git -C external/goforge checkout v1.0.0</code></pre>
           <pre><code>set(GOFORGE_LOCAL_GORUN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/gorun" CACHE PATH "" FORCE)
 add_subdirectory(external/goforge)
 target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
         </div>
 
         <div data-tab-panel="install" style="display:none;">
-          <pre><code>git clone --branch v0.5.1 https://github.com/Takatochi/goforge.git
+          <pre><code>git clone --branch v1.0.0 https://github.com/Takatochi/goforge.git
 cmake -S goforge -B goforge/build -DCMAKE_BUILD_TYPE=Release \
   -DGOFORGE_BUILD_TESTS=OFF -DGOFORGE_BUILD_EXAMPLES=OFF -DGOFORGE_BUILD_BENCHMARKS=OFF \
   -DGOFORGE_INSTALL=ON
 cmake --install goforge/build --prefix /usr/local</code></pre>
-          <pre><code>find_package(goforge 0.5.1 REQUIRED CONFIG)
+          <pre><code>find_package(goforge 1.0.0 REQUIRED CONFIG)
 target_link_libraries(my_service PRIVATE goforge::goforge)</code></pre>
         </div>
 
@@ -132,8 +132,8 @@ vcpkg install "goforge[core]" \
 
         <div data-tab-panel="conan" style="display:none;">
           <pre><code>conan create gorun/packaging/conan --version=0.4.0 --build=missing
-conan create goforge/packaging/conan --version=0.5.1 --build=missing
-# Add goforge/0.5.1 to conanfile.txt [requires]</code></pre>
+conan create goforge/packaging/conan --version=1.0.0 --build=missing
+# Add goforge/1.0.0 to conanfile.txt [requires]</code></pre>
         </div>
       </div>
     </section>
@@ -170,7 +170,7 @@ int main() {
     app.live&lt;HomePage, blade::BladeEngine&gt;("/");
 
     app.get("/api/ping", []() {
-        return GreetingDto{"pong from goforge v0.5.1", 1};
+        return GreetingDto{"pong from goforge v1.0.0", 1};
     });
 
     app.run(); // Graceful shutdown on Ctrl+C / SIGTERM!
@@ -247,7 +247,7 @@ int main() {
 
     <nav id="gf-page-nav" class="page-nav"></nav>
     <footer>
-      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
       <div><a href="./index.html">Home</a> &bull; <a href="./templates.html">Starter Templates</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
     </footer>
   </main>

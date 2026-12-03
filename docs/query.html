@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Fluent LINQ Query AST (query.hpp) — goforge v0.5.1 Docs</title>
+  <title>Forge Query AST (query.hpp) — goforge v1.0.0 Docs</title>
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,7 +15,7 @@
   <aside id="gf-sidebar" class="sidebar"></aside>
 
   <main class="content">
-    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Query &amp; Database ORM</span> / <strong>06. Fluent LINQ Query AST</strong></div>
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Query &amp; Database ORM</span> / <strong>06. Forge Query AST</strong></div>
 
     <div class="page-hero">
       <div class="badges">
@@ -24,9 +24,9 @@
         <span class="badge badge-purple">Compile-Time Expression Trees (AST)</span>
         <span class="badge badge-amber">Up to 24 Reflected Columns</span>
       </div>
-      <h1>06. Fluent LINQ-Style Query Engine &amp; Compile-Time Expression AST</h1>
+      <h1>06. Forge Compile-Time Query AST &amp; Compile-Time Expression AST</h1>
       <p>
-        Write C#/LINQ-style queries without verbose C++ lambdas. Every <code>col(&amp;User::age) &gt;= 18</code> expression builds a strongly-typed
+        Write C#/fluent compile-time queries without verbose C++ lambdas. Every <code>col(&amp;User::age) &gt;= 18</code> expression builds a strongly-typed
         compile-time Expression Tree (AST) that evaluates in-memory at zero virtual-dispatch overhead <em>and</em> compiles directly to parameterized SQL
         in <code>goforge::data</code> (SQLite, PostgreSQL, MySQL).
       </p>
@@ -206,7 +206,7 @@ GOFORGE_MODEL_TABLE(Product, "products", id, sku, name, price, in_stock, categor
 
     <nav id="gf-page-nav" class="page-nav"></nav>
     <footer>
-      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
       <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
     </footer>
   </main>

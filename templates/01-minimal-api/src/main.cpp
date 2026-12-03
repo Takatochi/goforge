@@ -18,7 +18,7 @@ int main() {
         .use_defaults();
 
     app.get("/api/ping", []() {
-        return H{{"status", "ok"}, {"framework", "goforge v0.5.1"}};
+        return H{{"status", "ok"}, {"framework", "goforge v1.0.0"}};
     });
 
     app.post("/api/echo", [](Body<EchoDto> dto) {

@@ -2,7 +2,7 @@
 
 /**
  * @file lifecycle.hpp
- * @brief Uber Fx-style ordered application lifecycle (`Lifecycle`, `LifecycleHook`) with
+ * @brief Modular ordered application lifecycle (`Lifecycle`, `LifecycleHook`) with
  *        automatic rollback on startup failure and reverse-order graceful shutdown.
  */
 
@@ -33,7 +33,7 @@ struct LifecycleHook {
  * @class Lifecycle
  * @brief Manages ordered startup and reverse-order shutdown of application components.
  *
- * Mirrors Uber Fx's `fx.Lifecycle`:
+ * Ordered application lifecycle:
  * - Services can inject `goforge::Lifecycle&` in their constructors/factories and call `append(...)`.
  * - `start(ctx)` runs hooks `[0 .. N-1]`. If hook `k` throws, `on_stop` is automatically invoked in
  *   reverse order for hooks `[k-1 .. 0]` before rethrowing the original startup error.

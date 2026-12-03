@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Trie Router, HttpContext &amp; Middleware — goforge v0.5.1 Docs</title>
+  <title>Trie Router, HttpContext &amp; Middleware — goforge v1.0.0 Docs</title>
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,7 +15,7 @@
   <aside id="gf-sidebar" class="sidebar"></aside>
 
   <main class="content">
-    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>HTTP &amp; Web Layer</span> / <strong>04. Trie Router, Context &amp; Middleware</strong></div>
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>HTTP &amp; Web Layer</span> / <strong>04. Trie Router, Context &amp; Middleware</strong></div>
 
     <div class="page-hero">
       <div class="badges">
@@ -24,7 +24,7 @@
         <span class="badge">include/goforge/web/middleware.hpp</span>
         <span class="badge badge-green">Zero-Copy Dispatch + O(S) Trie</span>
       </div>
-      <h1>04. Gin-Style Segment Trie Router, <code>HttpContext</code> &amp; Middleware</h1>
+      <h1>04. Forge Segment Trie Router, <code>HttpContext</code> &amp; Middleware</h1>
       <p>
         Zero-allocation static segment matching via C++20 transparent <code>std::string_view</code> hashing, automatic RFC 9110 <code>405 Method Not Allowed</code> + sorted <code>Allow</code> headers,
         nested <code>RouteGroup</code> snapshots, two-phase Extractor &rarr; DI handler adaptation with Transient pinning, and cooperative onion-model middleware.
@@ -195,7 +195,7 @@ if (!goforge::web::sleep_with_context(c.go_ctx(), std::chrono::milliseconds(150)
 
     <nav id="gf-page-nav" class="page-nav"></nav>
     <footer>
-      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
       <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
     </footer>
   </main>

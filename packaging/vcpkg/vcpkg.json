@@ -1,7 +1,7 @@
 {
   "name": "goforge",
-  "version": "0.5.1",
-  "description": "Header-only C++20/23 web, Dependency Injection, fluent Query AST, EF-style ORM, and Laravel Blade + Livewire UI framework built 100% natively on gorun.",
+  "version": "1.0.0",
+  "description": "Single-binary, fiber-native C++20/23 full-stack web framework on gorun: Forge Config, Forge Wire (DI), Forge Router, Forge Query & Data (SQL AST ORM), Forge Templates, and Forge Pulse reactive UI.",
   "homepage": "https://github.com/Takatochi/goforge",
   "license": "Apache-2.0",
   "supports": "(x64 | arm64) & (linux | osx | windows)",

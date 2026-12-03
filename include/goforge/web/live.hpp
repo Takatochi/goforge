@@ -2,7 +2,7 @@
 
 /**
  * @file live.hpp
- * @brief Livewire / Blazor-style Server-Driven Reactive HTML Component Engine (`goforge::live`)
+ * @brief Forge Pulse-style Server-Driven Reactive HTML Component Engine (`goforge::live`)
  *        for C++20/23.
  *
  * Features:
@@ -289,7 +289,7 @@ struct ActionResponseEffects {
 
 /**
  * @class Component
- * @brief Base class for Livewire/Blazor-style server-driven C++20 UI components.
+ * @brief Base class for Forge Pulse server-driven C++20 UI components.
  */
 class Component {
     ActionResponseEffects effects_{};
@@ -321,6 +321,9 @@ public:
 
     /// Optional auto-poll interval in milliseconds (`0` = disabled).
     [[nodiscard]] virtual std::uint32_t poll_interval_ms() const noexcept { return 0; }
+
+    /// Enables real-time Server-Sent Events push (`GET /__goforge/live/stream?sid=...`) for sub-ms server updates.
+    [[nodiscard]] virtual bool enable_sse_push() const noexcept { return false; }
 
     ActionResponseEffects consume_effects() {
         auto out = std::move(effects_);
@@ -509,6 +512,24 @@ inline constexpr std::string_view kLiveClientJs = R"JS((function(){
       if (!document.hidden) dispatch(root, "$poll", {}, null, true);
     }, ms);
   });
+
+  document.querySelectorAll("[data-gf-session][gf-stream='true']").forEach(root => {
+    const sid = root.getAttribute("data-gf-session");
+    if (!sid || typeof EventSource === "undefined") return;
+    const es = new EventSource("/__goforge/live/stream?sid=" + encodeURIComponent(sid));
+    es.addEventListener("update", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data.redirect) { window.location.href = data.redirect; return; }
+        if (typeof data.html === "string") {
+          const tpl = document.createElement("template");
+          tpl.innerHTML = data.html;
+          morphChildren(root, tpl.content);
+        }
+        if (data.toast) showToast(data.toast);
+      } catch (_) {}
+    });
+  });
 })();)JS";
 
 // ============================================================================
@@ -525,6 +546,7 @@ class LiveEngine {
         std::shared_ptr<Component> component;
         gorun::Mutex mtx;
         std::chrono::steady_clock::time_point last_used;
+        std::vector<std::shared_ptr<gorun::Channel<std::string>>> sse_subs;
     };
 
     LiveConfig cfg_;
@@ -575,6 +597,9 @@ class LiveEngine {
         if (const auto poll_ms = comp.poll_interval_ms(); poll_ms > 0) {
             doc += " gf-poll=\"" + std::to_string(poll_ms) + "\"";
         }
+        if (comp.enable_sse_push()) {
+            doc += " gf-stream=\"true\"";
+        }
         doc += ">";
         doc += inner_html;
         doc += "</div><script src=\"/__goforge/live.js\"></script></body></html>";
@@ -589,10 +614,109 @@ public:
         return sessions_.size();
     }
 
-    /// Mounts `/__goforge/live.js` and `/__goforge/live/action` onto the router.
+    /// Re-renders session `sid` and pushes an instant SSE `update` frame to all connected streams for that session.
+    bool push_update(const std::string& sid, std::string toast = "") {
+        std::shared_ptr<SessionEntry> entry;
+        {
+            std::lock_guard<gorun::Mutex> lk(store_mtx_);
+            auto it = sessions_.find(sid);
+            if (it == sessions_.end()) return false;
+            entry = it->second;
+            entry->last_used = std::chrono::steady_clock::now();
+        }
+        std::string payload;
+        std::vector<std::shared_ptr<gorun::Channel<std::string>>> subs;
+        {
+            std::lock_guard<gorun::Mutex> lk(entry->mtx);
+            HtmlBuilder hb;
+            entry->component->render(hb);
+            Json frame{{"html", hb.take()}};
+            if (!toast.empty()) frame["toast"] = std::move(toast);
+            payload = frame.dump();
+            subs = entry->sse_subs;
+        }
+        std::size_t delivered = 0;
+        for (const auto& ch : subs) {
+            std::string frame_copy = payload;
+            bool is_closed = false;
+            if (ch->try_send(frame_copy, is_closed)) {
+                ++delivered;
+            }
+        }
+        return delivered > 0;
+    }
+
+    /// Re-renders and pushes an instant SSE `update` frame to EVERY active Forge Pulse session.
+    std::size_t broadcast_update(std::string toast = "") {
+        std::vector<std::string> sids;
+        {
+            std::lock_guard<gorun::Mutex> lk(store_mtx_);
+            sids.reserve(sessions_.size());
+            for (const auto& [k, _] : sessions_) sids.push_back(k);
+        }
+        std::size_t pushed = 0;
+        for (const auto& sid : sids) {
+            if (push_update(sid, toast)) ++pushed;
+        }
+        return pushed;
+    }
+
+    /// Mounts `/__goforge/live.js`, `/__goforge/live/action`, and `/__goforge/live/stream` (SSE push).
     void mount_runtime(web::Router& router) {
         router.get("/__goforge/live.js", [](web::HttpContext& ctx) {
             ctx.data(200, "application/javascript; charset=utf-8", std::string(kLiveClientJs));
+        });
+
+        router.get("/__goforge/live/stream", [this](web::HttpContext& ctx) {
+            const std::string sid = ctx.query_or("sid");
+            if (sid.empty()) {
+                ctx.error(400, "missing_session_id", "sid query parameter is required");
+                return;
+            }
+            std::shared_ptr<SessionEntry> entry;
+            {
+                std::lock_guard<gorun::Mutex> lk(store_mtx_);
+                auto it = sessions_.find(sid);
+                if (it == sessions_.end()) {
+                    ctx.error(404, "session_expired", "pulse session expired");
+                    return;
+                }
+                entry = it->second;
+                entry->last_used = std::chrono::steady_clock::now();
+            }
+
+            auto sub_ch = std::make_shared<gorun::Channel<std::string>>(32);
+            {
+                std::lock_guard<gorun::Mutex> lk(entry->mtx);
+                entry->sse_subs.push_back(sub_ch);
+            }
+
+            ctx.sse([entry, sub_ch](http::StreamWriter& sse, gorun::Context sctx) {
+                GORUN_DEFER {
+                    std::lock_guard<gorun::Mutex> lk(entry->mtx);
+                    std::erase(entry->sse_subs, sub_ch);
+                };
+                if (!sse.write_sse_comment("connected")) return;
+                while (!sctx.is_canceled()) {
+                    bool got_msg = false;
+                    bool closed = false;
+                    std::string msg;
+                    gorun::select(
+                        sub_ch->on_recv([&](std::optional<std::string> v) {
+                            if (v) { msg = std::move(*v); got_msg = true; }
+                            else { closed = true; }
+                        }),
+                        gorun::on_timeout(std::chrono::seconds(15), []() {}),
+                        sctx.on_done([&]() { closed = true; })
+                    );
+                    if (closed || sctx.is_canceled()) break;
+                    if (got_msg) {
+                        if (!sse.write_sse(msg, "update")) break;
+                    } else {
+                        if (!sse.write_sse_comment("ping")) break;
+                    }
+                }
+            });
         });
 
         router.post("/__goforge/live/action", [this](web::HttpContext& ctx) {
@@ -726,3 +850,17 @@ public:
 };
 
 } // namespace goforge::live
+
+/// Primary Forge Pulse namespace (`goforge::pulse`) with full compatibility for `goforge::live`.
+namespace goforge::pulse {
+using PulseEngine           = live::LiveEngine;
+using PulseConfig           = live::LiveConfig;
+using Component             = live::Component;
+using TemplateComponent     = live::BladeComponent;
+using MountContext          = live::MountContext;
+using ActionEvent           = live::ActionEvent;
+using ActionResponseEffects = live::ActionResponseEffects;
+using HtmlBuilder           = live::HtmlBuilder;
+using TagBuilder            = live::TagBuilder;
+using live::escape_html;
+} // namespace goforge::pulse

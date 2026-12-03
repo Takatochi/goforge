@@ -166,7 +166,7 @@ public:
         return oss.str();
     }
 
-    /// Returns a Gin-style middleware recording every HTTP request's status and latency.
+    /// Returns a Onion-model middleware recording every HTTP request's status and latency.
     [[nodiscard]] web::HandlerFunc middleware() {
         return [this](web::HttpContext& c) {
             in_flight_.fetch_add(1, std::memory_order_relaxed);

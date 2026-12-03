@@ -11,6 +11,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #include "goforge/json.hpp"
+#include "gorun/gorun.hpp"
 
 namespace goforge::http {
 
@@ -143,14 +145,74 @@ struct HttpRequest {
 };
 
 /**
+ * @class StreamWriter
+ * @brief Sink passed to streaming / Server-Sent Events (SSE) response callbacks.
+ */
+class StreamWriter {
+    std::function<bool(std::string_view)> sink_;
+
+public:
+    explicit StreamWriter(std::function<bool(std::string_view)> sink)
+        : sink_(std::move(sink)) {}
+
+    /// Writes raw bytes to the live HTTP stream. Returns `false` if client disconnected.
+    bool write(std::string_view bytes) {
+        return sink_ ? sink_(bytes) : false;
+    }
+
+    /// Formats and flushes an RFC 8895 Server-Sent Event frame (`id:`, `event:`, multi-line `data:`).
+    bool write_sse(std::string_view data,
+                   std::string_view event_name = "",
+                   std::string_view event_id = "") {
+        std::string frame;
+        frame.reserve(data.size() + event_name.size() + event_id.size() + 32);
+        if (!event_id.empty()) {
+            frame += "id: ";
+            frame += event_id;
+            frame += '\n';
+        }
+        if (!event_name.empty()) {
+            frame += "event: ";
+            frame += event_name;
+            frame += '\n';
+        }
+        std::size_t pos = 0;
+        do {
+            auto nl = data.find('\n', pos);
+            std::string_view line = (nl == std::string_view::npos) ? data.substr(pos) : data.substr(pos, nl - pos);
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            frame += "data: ";
+            frame += line;
+            frame += '\n';
+            if (nl == std::string_view::npos) break;
+            pos = nl + 1;
+        } while (pos <= data.size());
+        frame += '\n';
+        return write(frame);
+    }
+
+    /// Sends an SSE comment heartbeat (`: ping\n\n`) to keep proxies alive.
+    bool write_sse_comment(std::string_view comment = "ping") {
+        std::string frame = ": ";
+        frame += comment;
+        frame += "\n\n";
+        return write(frame);
+    }
+};
+
+using StreamCallback = std::function<void(StreamWriter&, gorun::Context)>;
+
+/**
  * @struct HttpResponse
- * @brief HTTP/1.1 response message with wire serializer and convenience factories.
+ * @brief HTTP/1.1 response message with wire serializer, streaming/SSE callback, and convenience factories.
  */
 struct HttpResponse {
     int status{200};
     std::string status_text;
     HeaderMap headers;
+    std::vector<std::string> set_cookies;
     std::string body;
+    StreamCallback stream_fn{};
 
     static HttpResponse text(int code, std::string content) {
         HttpResponse r;
@@ -221,6 +283,12 @@ struct HttpResponse {
             out += "\r\n";
         });
 
+        for (const auto& cookie_val : set_cookies) {
+            out += "Set-Cookie: ";
+            out += cookie_val;
+            out += "\r\n";
+        }
+
         if (!has_server) {
             out += "Server: goforge\r\n";
         }
@@ -234,6 +302,55 @@ struct HttpResponse {
         }
         out += "\r\n";
         out += body;
+        return out;
+    }
+
+    /// Serializes only the HTTP/1.1 status line and headers for streaming / SSE responses (no Content-Length).
+    [[nodiscard]] std::string serialize_headers_only() const {
+        std::string_view reason = status_text.empty()
+            ? detail::default_reason_phrase(status)
+            : std::string_view(status_text);
+
+        std::string out;
+        out.reserve(256);
+        out += "HTTP/1.1 ";
+        out += std::to_string(status);
+        out += ' ';
+        out += reason;
+        out += "\r\n";
+
+        bool has_connection = false;
+        bool has_server = false;
+        headers.for_each([&](const std::string& k, const std::string& v) {
+            std::string lower = detail::to_lower_ascii(k);
+            if (lower == "content-length") return;
+            if (lower == "connection") has_connection = true;
+            if (lower == "server") has_server = true;
+            out += k;
+            out += ": ";
+            out += v;
+            out += "\r\n";
+        });
+        for (const auto& cookie_val : set_cookies) {
+            out += "Set-Cookie: ";
+            out += cookie_val;
+            out += "\r\n";
+        }
+        if (!has_server) out += "Server: goforge\r\n";
+        if (!has_connection) out += "Connection: close\r\n";
+        out += "\r\n";
+        return out;
+    }
+
+    /// Executes `stream_fn` into an in-memory buffer (useful for zero-socket unit tests of SSE/streaming routes).
+    [[nodiscard]] std::string capture_stream(gorun::Context ctx = gorun::background()) const {
+        if (!stream_fn) return body;
+        std::string out;
+        StreamWriter writer([&out](std::string_view chunk) {
+            out.append(chunk);
+            return true;
+        });
+        stream_fn(writer, std::move(ctx));
         return out;
     }
 };

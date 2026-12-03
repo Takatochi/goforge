@@ -2,10 +2,10 @@
 
 /**
  * @file context.hpp
- * @brief Gin-style per-request `HttpContext` with path/query parameters, URL
+ * @brief Per-request `HttpContext` with path/query parameters, cookies, URL
  * decoding, typed key-value store, `gorun::Context` cancellation,
- * `ServiceScope` DI access, response builders, and middleware chain control
- * (`next()`, `abort()`).
+ * `ServiceScope` DI access, response builders, and onion middleware chain
+ * control (`next()`, `abort()`).
  */
 
 #include <any>
@@ -25,13 +25,15 @@
 #include "goforge/di.hpp"
 #include "goforge/http/http_types.hpp"
 #include "goforge/json.hpp"
+#include "goforge/web/cookies.hpp"
+#include "goforge/web/forms.hpp"
 #include "gorun/gorun.hpp"
 
 namespace goforge::web {
 
 class HttpContext;
 
-/// Middleware and route handler signature (mirrors `gin.HandlerFunc`).
+/// Middleware and route handler signature.
 using HandlerFunc = std::function<void(HttpContext &)>;
 
 namespace detail {
@@ -148,6 +150,8 @@ class HttpContext {
   std::unordered_map<std::string, std::string> params_;
   mutable bool query_parsed_{false};
   mutable std::unordered_map<std::string, std::string> query_params_;
+  mutable bool cookies_parsed_{false};
+  mutable std::unordered_map<std::string, std::string> cookies_;
   std::unordered_map<std::string, std::any> values_;
 
   const std::vector<HandlerFunc> *global_handlers_{nullptr};
@@ -161,6 +165,15 @@ class HttpContext {
     if (!query_parsed_) {
       query_params_ = detail::parse_query_string(req_->raw_query);
       query_parsed_ = true;
+    }
+  }
+
+  void ensure_cookies_parsed() const {
+    if (!cookies_parsed_) {
+      if (auto raw = req_->headers.get("Cookie")) {
+        cookies_ = parse_cookie_header(*raw);
+      }
+      cookies_parsed_ = true;
     }
   }
 
@@ -251,7 +264,48 @@ public:
     return detail::parse_number<T>(*v);
   }
 
-  // ---- Per-request typed key-value bag (Gin-style Set/Get) ----
+  // ---- Cookies (RFC 6265) ----
+  [[nodiscard]] std::optional<std::string_view>
+  cookie(std::string_view name) const {
+    ensure_cookies_parsed();
+    auto it = cookies_.find(std::string(name));
+    if (it == cookies_.end())
+      return std::nullopt;
+    return std::string_view(it->second);
+  }
+
+  [[nodiscard]] std::string cookie_or(std::string_view name,
+                                      std::string_view fallback = "") const {
+    auto v = cookie(name);
+    return v ? std::string(*v) : std::string(fallback);
+  }
+
+  HttpContext &set_cookie(const Cookie &c) {
+    resp_.set_cookies.push_back(c.serialize());
+    return *this;
+  }
+
+  HttpContext &clear_cookie(std::string name, std::string path = "/") {
+    Cookie c;
+    c.name = std::move(name);
+    c.value.clear();
+    c.path = std::move(path);
+    c.max_age_seconds = 0;
+    return set_cookie(c);
+  }
+
+  // ---- Forms (`application/x-www-form-urlencoded` & `multipart/form-data`) ----
+  [[nodiscard]] std::unordered_map<std::string, std::string> form_fields() const {
+    return parse_urlencoded_form(req_->body);
+  }
+
+  [[nodiscard]] std::optional<MultipartForm> multipart() const {
+    auto ct = req_->headers.get("Content-Type");
+    if (!ct) return std::nullopt;
+    return parse_multipart_form(*ct, req_->body);
+  }
+
+  // ---- Per-request typed key-value bag ----
   template <typename T> void set(std::string key, T &&value) {
     values_.insert_or_assign(std::move(key), std::forward<T>(value));
   }
@@ -370,6 +424,10 @@ public:
     data(code, "text/plain; charset=utf-8", std::move(body));
   }
 
+  void html(int code, std::string body) {
+    data(code, "text/html; charset=utf-8", std::move(body));
+  }
+
   /// Writes a pre-serialized raw JSON string response.
   void json_raw(int code, std::string raw_json_body) {
     resp_.status = code;
@@ -412,6 +470,26 @@ public:
   void no_content() {
     resp_.status = 204;
     resp_.body.clear();
+    written_ = true;
+  }
+
+  /// Initiates a streaming HTTP response driven cooperatively on this green routine.
+  void stream(int code, std::string_view content_type, http::StreamCallback fn) {
+    resp_.status = code;
+    resp_.body.clear();
+    resp_.headers.set("Content-Type", std::string(content_type));
+    resp_.stream_fn = std::move(fn);
+    written_ = true;
+  }
+
+  /// Initiates a Server-Sent Events (`text/event-stream`) live push response.
+  void sse(http::StreamCallback fn) {
+    resp_.status = 200;
+    resp_.body.clear();
+    resp_.headers.set("Content-Type", "text/event-stream; charset=utf-8");
+    resp_.headers.set("Cache-Control", "no-cache");
+    resp_.headers.set("X-Accel-Buffering", "no");
+    resp_.stream_fn = std::move(fn);
     written_ = true;
   }
 

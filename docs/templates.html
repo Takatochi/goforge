@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Official Starter Templates &amp; Boilerplates — goforge v0.5.1 Docs</title>
+  <title>Official Starter Templates &amp; Boilerplates — goforge v1.0.0 Docs</title>
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,18 +15,18 @@
   <aside id="gf-sidebar" class="sidebar"></aside>
 
   <main class="content">
-    <div class="breadcrumb"><a href="./index.html">goforge v0.5.1</a> / <span>Cookbook &amp; Boilerplates</span> / <strong>16. Starter Templates</strong></div>
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Cookbook &amp; Boilerplates</span> / <strong>16. Starter Templates</strong></div>
 
     <div class="page-hero">
       <div class="badges">
         <span class="badge">4 Ready-to-Build Starter Kits</span>
         <span class="badge badge-green">templates/ in Repo</span>
         <span class="badge badge-purple">1-Click Copy &amp; Download</span>
-        <span class="badge badge-amber">CMake FetchContent v0.5.1</span>
+        <span class="badge badge-amber">CMake FetchContent v1.0.0</span>
       </div>
       <h1>16. Official Starter Templates &amp; Project Boilerplates</h1>
       <p>
-        Bootstrap a new <code>goforge v0.5.1</code> project in seconds. Every template below lives as real, ready-to-build files
+        Bootstrap a new <code>goforge v1.0.0</code> project in seconds. Every template below lives as real, ready-to-build files
         under <code>templates/</code> in the GitHub repository &mdash; browse, copy, or download individual files directly from this page.
       </p>
     </div>
@@ -39,11 +39,11 @@
           <p style="margin:0;">30 lines of C++20, zero SQLite dependency, DTO validation, <code>/healthz</code> &amp; <code>/metrics</code>. Compiles in seconds.</p>
         </a>
         <a class="card card-accent" href="#tpl-2" style="text-decoration:none;display:block;">
-          <h4>02. REST API + EF-Style SQLite 3 CRUD &rarr;</h4>
+          <h4>02. REST API + Forge Data SQLite 3 CRUD &rarr;</h4>
           <p style="margin:0;">Full <code>DbContext</code> / <code>DbSet&lt;T&gt;</code>, <code>GOFORGE_MODEL_TABLE</code>, zero-lambda controller, search &amp; pagination.</p>
         </a>
         <a class="card card-purple" href="#tpl-3" style="text-decoration:none;display:block;">
-          <h4>03. Laravel Blade + Livewire Dashboard &rarr;</h4>
+          <h4>03. Forge Templates + Livewire Dashboard &rarr;</h4>
           <p style="margin:0;">Real <code>.blade.html</code> layouts + <code>BladeComponent</code> + 3s live polling + toasts + zero-recompile hot-reload.</p>
         </a>
         <a class="card card-amber" href="#tpl-4" style="text-decoration:none;display:block;">
@@ -54,7 +54,7 @@
 
       <div class="callout info">
         <div class="callout-title">Quick Clone Any Template Locally</div>
-        <pre><code>git clone --depth 1 --branch v0.5.1 https://github.com/Takatochi/goforge.git /tmp/goforge
+        <pre><code>git clone --depth 1 --branch v1.0.0 https://github.com/Takatochi/goforge.git /tmp/goforge
 cp -r /tmp/goforge/templates/03-blade-livewire-dashboard ./my-dashboard
 cd my-dashboard &amp;&amp; cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release &amp;&amp; cmake --build build</code></pre>
       </div>
@@ -91,7 +91,7 @@ int main() {
         .use_defaults();
 
     app.get("/api/ping", []() {
-        return H{{"status", "ok"}, {"framework", "goforge v0.5.1"}};
+        return H{{"status", "ok"}, {"framework", "goforge v1.0.0"}};
     });
 
     app.post("/api/echo", [](Body&lt;EchoDto&gt; dto) {
@@ -113,7 +113,7 @@ include(FetchContent)
 FetchContent_Declare(
     goforge
     GIT_REPOSITORY https://github.com/Takatochi/goforge.git
-    GIT_TAG        v0.5.1
+    GIT_TAG        v1.0.0
 )
 FetchContent_MakeAvailable(goforge)
 
@@ -125,7 +125,7 @@ target_link_libraries(minimal_api PRIVATE goforge::goforge)</code></pre>
 
     <!-- TEMPLATE 2 -->
     <section id="tpl-2">
-      <h2>02. REST API + EF-Style SQLite 3 CRUD (<code>templates/02-rest-sqlite-crud/</code>)</h2>
+      <h2>02. REST API + Forge Data SQLite 3 CRUD (<code>templates/02-rest-sqlite-crud/</code>)</h2>
       <p>Full persistent SQLite WAL database offloaded onto <code>BlockingPool</code>, automatic schema creation, <code>icontains</code> search, and paginated JSON.</p>
       <div data-tab-group>
         <div class="tab-bar">
@@ -212,7 +212,7 @@ include(FetchContent)
 FetchContent_Declare(
     goforge
     GIT_REPOSITORY https://github.com/Takatochi/goforge.git
-    GIT_TAG        v0.5.1
+    GIT_TAG        v1.0.0
 )
 FetchContent_MakeAvailable(goforge)
 
@@ -224,7 +224,7 @@ target_link_libraries(rest_sqlite_crud PRIVATE goforge::goforge)</code></pre>
 
     <!-- TEMPLATE 3 -->
     <section id="tpl-3">
-      <h2>03. Laravel Blade + Livewire Dashboard (<code>templates/03-blade-livewire-dashboard/</code>)</h2>
+      <h2>03. Forge Templates + Livewire Dashboard (<code>templates/03-blade-livewire-dashboard/</code>)</h2>
       <p>Full server-driven reactive UI with real <code>.blade.html</code> layout inheritance, 3-second auto-polling, toast notifications, and live hot-reload.</p>
       <div data-tab-group>
         <div class="tab-bar">
@@ -247,7 +247,7 @@ class TodoStore {
     mutable gorun::Mutex mtx_;
     int next_id_{3};
     std::vector&lt;TodoItem&gt; items_{
-        {1, "Explore Laravel Blade templates in C++20", true},
+        {1, "Explore Forge Templates templates in C++20", true},
         {2, "Edit views/dashboard.blade.html with live hot-reload", false}
     };
 public:
@@ -321,7 +321,7 @@ int main() {
 &lt;div style="max-width:720px;margin:40px auto;font-family:Inter,system-ui,sans-serif;color:#f3f4f6;"&gt;
   &lt;header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;"&gt;
     &lt;h1 style="margin:0;font-size:24px;"&gt;@yield('heading', 'goforge App')&lt;/h1&gt;
-    &lt;span&gt;Blade + Livewire v0.5.1&lt;/span&gt;
+    &lt;span&gt;Blade + Livewire v1.0.0&lt;/span&gt;
   &lt;/header&gt;
   @yield('content')
 &lt;/div&gt;</code></pre>
@@ -333,7 +333,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(GOFORGE_ENABLE_SQLITE OFF CACHE BOOL "" FORCE)
 
 include(FetchContent)
-FetchContent_Declare(goforge GIT_REPOSITORY https://github.com/Takatochi/goforge.git GIT_TAG v0.5.1)
+FetchContent_Declare(goforge GIT_REPOSITORY https://github.com/Takatochi/goforge.git GIT_TAG v1.0.0)
 FetchContent_MakeAvailable(goforge)
 
 add_executable(blade_dashboard src/main.cpp)
@@ -449,7 +449,7 @@ ENTRYPOINT ["/app/clean_service"]</code></pre>
 
     <nav id="gf-page-nav" class="page-nav"></nav>
     <footer>
-      <div><strong>goforge v0.5.1</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
       <div><a href="./index.html">Home</a> &bull; <a href="./getting-started.html">Getting Started</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
     </footer>
   </main>

@@ -2,7 +2,7 @@
 
 /**
  * @file app.hpp
- * @brief Uber Fx-style `AppBuilder` and `App` orchestrating DI resolution, `Lifecycle` startup/shutdown,
+ * @brief Modular `AppBuilder` and `App` orchestrating DI resolution, `Lifecycle` startup/shutdown,
  *        tracked background `gorun` green routines, and `BlockingPool` integration.
  */
 
@@ -224,7 +224,7 @@ private:
 
 /**
  * @class AppBuilder
- * @brief Fluent Uber Fx-style builder for wiring DI providers, invoke callbacks, and lifecycle hooks.
+ * @brief Fluent Modular builder for wiring DI providers, invoke callbacks, and lifecycle hooks.
  */
 class AppBuilder {
     AppConfig config_{};

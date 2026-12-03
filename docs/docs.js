@@ -1,22 +1,25 @@
-/* goforge v0.5.1 Docs Runtime — 18-Page Navigation, Ctrl+K Full-Text Search, Right Scrollspy TOC, Tabs, Download & C++ Highlighting */
+/* goforge v1.0.0 Docs Runtime — 23-Page Navigation, Ctrl+K Full-Text Search, Right Scrollspy TOC, Tabs, Download & C++ Highlighting */
 (function () {
   const PAGES = [
-    { group: 'Prologue & Getting Started', file: 'index.html', title: 'Home & Live Playground', tag: 'v0.5.1' },
+    { group: 'Prologue & Getting Started', file: 'index.html', title: 'Home & Live Playground', tag: 'v1.0.0' },
     { group: 'Prologue & Getting Started', file: 'getting-started.html', title: 'Getting Started & Install', tag: 'guide' },
     { group: 'Prologue & Getting Started', file: 'architecture.html', title: 'Architecture & Lifecycle', tag: 'SOLID' },
 
-    { group: 'Core & Runtime', file: 'di.html', title: '01. Dependency Injection', tag: 'di.hpp' },
+    { group: 'Core & Runtime', file: 'config.html', title: '00. Forge Config & HTTP Kit', tag: 'config' },
+    { group: 'Core & Runtime', file: 'di.html', title: '01. Forge Wire (DI Graph)', tag: 'di.hpp' },
     { group: 'Core & Runtime', file: 'lifecycle.html', title: '02. App, Lifecycle & Pool', tag: 'app.hpp' },
+    { group: 'Core & Runtime', file: 'platform-kit.html', title: '02b. Crypto, Bus, Cache & Sched', tag: 'kit' },
 
     { group: 'HTTP & Web Layer', file: 'http.html', title: '03. HTTP/1.1 Server & Parser', tag: 'http/' },
-    { group: 'HTTP & Web Layer', file: 'router.html', title: '04. Trie Router & Middleware', tag: 'web/' },
+    { group: 'HTTP & Web Layer', file: 'router.html', title: '04. Forge Router & Middleware', tag: 'web/' },
     { group: 'HTTP & Web Layer', file: 'webapp-json.html', title: '05. WebApp, Extractors & JSON', tag: 'json' },
+    { group: 'HTTP & Web Layer', file: 'realtime-client.html', title: '05b. Forms, SSE, Client & Push', tag: 'sse' },
 
-    { group: 'Query & Database ORM', file: 'query.html', title: '06. Fluent LINQ Query AST', tag: 'query' },
-    { group: 'Query & Database ORM', file: 'orm.html', title: '07. EF-Style ORM & SQLite 3', tag: 'data/' },
+    { group: 'Query & Database ORM', file: 'query.html', title: '06. Forge Query AST', tag: 'query' },
+    { group: 'Query & Database ORM', file: 'orm.html', title: '07. Forge Data ORM & SQLite 3', tag: 'data/' },
 
-    { group: 'Frontend (Blade & Livewire)', file: 'blade.html', title: '08. Laravel Blade Engine', tag: 'blade' },
-    { group: 'Frontend (Blade & Livewire)', file: 'livewire.html', title: '09. Livewire Reactive UI', tag: 'live' },
+    { group: 'Server-Rendered & Reactive UI', file: 'blade.html', title: '08. Forge Templates Engine', tag: 'tpl' },
+    { group: 'Server-Rendered & Reactive UI', file: 'livewire.html', title: '09. Forge Pulse Reactive UI', tag: 'pulse' },
 
     { group: 'Security, Testing & Ops', file: 'security.html', title: '10. Security, Auth & Hardening', tag: 'sec' },
     { group: 'Security, Testing & Ops', file: 'testing.html', title: '11. Testing & Mocking Guide', tag: 'test' },
@@ -24,8 +27,9 @@
     { group: 'Security, Testing & Ops', file: 'deployment.html', title: '13. Deployment & Containers', tag: 'prod' },
     { group: 'Security, Testing & Ops', file: 'benchmarks.html', title: '14. Internals & Benchmarks', tag: 'perf' },
 
-    { group: 'Cookbook & Boilerplates', file: 'cookbook.html', title: '15. Production Cookbook', tag: 'recipes' },
-    { group: 'Cookbook & Boilerplates', file: 'templates.html', title: '16. Starter Templates', tag: '4 kits' }
+    { group: 'Cookbook & Boilerplates', file: 'openapi-cli.html', title: '15. OpenAPI 3.1, SoftDel & CLI', tag: 'v1.0' },
+    { group: 'Cookbook & Boilerplates', file: 'cookbook.html', title: '16. Production Cookbook', tag: 'recipes' },
+    { group: 'Cookbook & Boilerplates', file: 'templates.html', title: '17. Starter Templates', tag: '4 kits' }
   ];
 
   const currentFile = (window.location.pathname.split('/').pop() || 'index.html');
@@ -51,7 +55,7 @@
     bar.className = 'mobile-bar';
     bar.innerHTML = `
       <button type="button" class="mobile-btn" id="gf-mobile-menu">&#9776; Menu</button>
-      <a href="./index.html" style="font-weight:800;color:var(--accent);text-decoration:none;">goforge v0.5.1</a>
+      <a href="./index.html" style="font-weight:800;color:var(--accent);text-decoration:none;">goforge v1.0.0</a>
       <button type="button" class="mobile-btn" id="gf-mobile-search">&#128269; Search</button>
     `;
     document.body.prepend(bar);
@@ -73,7 +77,7 @@
       </a>
       <div class="brand-sub">
         <span>C++20/23 on <code>gorun</code></span>
-        <span class="ver-pill">v0.5.1</span>
+        <span class="ver-pill">v1.0.0</span>
       </div>
       <button type="button" id="gf-open-search" class="search-trigger">
         <span>&#128269; Search all docs...</span>

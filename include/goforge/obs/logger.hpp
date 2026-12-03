@@ -3,7 +3,7 @@
 /**
  * @file logger.hpp
  * @brief Non-OS-blocking structured JSON logger (`StructuredLogger`) with RFC-8259 string escaping,
- *        UTC timestamps, log-level filtering, and built-in Gin-style access log middleware.
+ *        UTC timestamps, log-level filtering, and built-in Forge Router access log middleware.
  */
 
 #include <atomic>
@@ -167,7 +167,7 @@ public:
         log(LogLevel::Error, msg, fields);
     }
 
-    /// Returns a Gin-style access logging middleware writing structured JSON lines for each HTTP request.
+    /// Returns a Forge Router access logging middleware writing structured JSON lines for each HTTP request.
     [[nodiscard]] web::HandlerFunc access_log_middleware() {
         return web::middleware::request_logger([this](const web::middleware::RequestLogEntry& e) {
             std::string status_str = std::to_string(e.status);
