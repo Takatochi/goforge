@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Forge Config, Cookies, Static Files &amp; Middleware — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Core &amp; Runtime</span> / <strong>00. Forge Config &amp; HTTP Essentials</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/config.hpp</span>
+        <span class="badge">include/goforge/web/cookies.hpp</span>
+        <span class="badge">include/goforge/web/static_files.hpp</span>
+        <span class="badge badge-green">Layered Config + Secret Redaction</span>
+      </div>
+      <h1>Forge Config, Cookies, Static Assets &amp; Defensive Middleware</h1>
+      <p>
+        First-class layered configuration loading (Defaults &lt; JSON &lt; Profile Overrides &lt; <code>.env</code> &lt; <code>ENV</code> &lt; CLI flags)
+        with automatic <code>Secret</code> redaction, typed section binding (<code>bind&lt;T&gt;()</code> + fail-fast <code>.validate()</code>),
+        RFC 6265 multi-cookies, ETag static file serving, CORS, security headers, <code>X-Request-Id</code>, and token-bucket per-IP rate limiting.
+      </p>
+    </div>
+
+    <section id="precedence">
+      <h2>1. Layered Precedence Order</h2>
+      <p><code>goforge::ConfigBuilder</code> deep-merges configuration objects in exact registration order so higher-priority layers cleanly override lower ones without wiping sibling keys:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Layer</th><th>Builder Method</th><th>Behavior &amp; Nesting Syntax</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>1. Defaults</strong></td><td><code>add_defaults(Json)</code></td><td>Baseline JSON object tree for safe fallbacks.</td></tr>
+            <tr><td><strong>2. Base JSON</strong></td><td><code>add_json_file(path, optional)</code><br/><code>add_json_string(str)</code></td><td>Deep-merges nested JSON objects; throws <code>ConfigError</code> on invalid JSON or missing required file.</td></tr>
+            <tr><td><strong>3. Profile JSON</strong></td><td><code>with_profile(name)</code> / <code>with_profile_env("APP_ENV")</code><br/><code>add_profile_json(dir, "config")</code></td><td>Automatically merges <code>&lt;dir&gt;/config.&lt;profile&gt;.json</code> (e.g. <code>config.production.json</code>) when present.</td></tr>
+            <tr><td><strong>4. <code>.env</code> File</strong></td><td><code>add_dotenv_file(".env")</code><br/><code>add_dotenv_string(str)</code></td><td>Parses <code>KEY=VALUE</code>, <code>export KEY=VALUE</code>, <code>#</code> comments, single/double quotes, <code>${VAR}</code> interpolation, and <code>__</code> nesting (<code>HTTP__PORT=8080</code> &rarr; <code>http.port</code>).</td></tr>
+            <tr><td><strong>5. OS Environment</strong></td><td><code>add_env("APP_")</code></td><td>Reads process env vars matching prefix, strips prefix, converts <code>__</code> to <code>.</code> (e.g. <code>APP_HTTP__PORT=9090</code> &rarr; <code>http.port = 9090</code>).</td></tr>
+            <tr><td><strong>6. CLI Flags</strong></td><td><code>add_cli(argc, argv)</code></td><td>Parses <code>--http.port=9090</code>, <code>--http.port 9090</code>, <code>--debug</code> (<code>true</code>), and <code>--no-debug</code> (<code>false</code>).</td></tr>
+            <tr><td><strong>7. Programmatic</strong></td><td><code>set("dot.path", val)</code></td><td>Explicit override in code or unit tests.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="secrets">
+      <h2>2. <code>goforge::Secret</code>, Typed Binding &amp; <code>WebApp::from_config()</code></h2>
+      <pre><code class="lang-cpp">struct SecuritySection {
+    goforge::Secret jwt_secret;
+    int token_ttl_sec{3600};
+
+    std::optional&lt;std::string&gt; validate() const {
+        if (jwt_secret.size() &lt; 32) return "jwt_secret must be &gt;= 32 bytes";
+        return std::nullopt;
+    }
+};
+GOFORGE_JSON_DTO_DEFAULT(SecuritySection, jwt_secret, token_ttl_sec)
+
+auto cfg = goforge::Config::builder()
+    .with_profile_env("APP_ENV", "development")
+    .add_json_file("config.json", /*optional=*/true)
+    .add_profile_json(".")
+    .add_dotenv_file(".env", /*optional=*/true)
+    .add_env("APP_")
+    .add_cli(argc, argv)
+    .build();
+
+// Automatically parses + invokes SecuritySection::validate() -&gt; throws ConfigError on failure!
+auto sec = cfg.bind&lt;SecuritySection&gt;("security");
+std::cout &lt;&lt; cfg.dump_safe() &lt;&lt; "\n"; // All secret/password/token/dsn keys print "[REDACTED]"!
+
+// Auto-wires host, port, timeouts, blocking_pool_threads, log_level, views dir/hot_reload &amp; DI Config&amp;
+auto app = goforge::WebApp::from_config(cfg)
+    .instance(sec)
+    .use_defaults();</code></pre>
+      <div class="callout info">
+        <div class="callout-title">Automatic Secret Redaction</div>
+        <code>goforge::Secret</code> always serializes to <code>"[REDACTED]"</code> in <code>std::ostream</code>, <code>goforge::Json</code>, and <code>log_string()</code>; call <code>sec.expose()</code> only at the cryptographic boundary. <code>Config::dump_safe()</code> additionally redacts any leaf key containing <code>secret</code>, <code>password</code>, <code>passwd</code>, <code>token</code>, <code>api_key</code>, <code>private_key</code>, <code>credential</code>, or <code>dsn</code>.
+      </div>
+    </section>
+
+    <section id="cookies">
+      <h2>3. RFC 6265 Cookies (<code>web/cookies.hpp</code>)</h2>
+      <p><code>HttpResponse</code> stores multiple <code>Set-Cookie</code> headers separately per RFC 6265 &sect;4.1, and <code>HttpContext</code> lazily parses inbound <code>Cookie</code> headers on first read:</p>
+      <pre><code class="lang-cpp">app.get("/session", [](goforge::web::HttpContext&amp; c) {
+    std::string theme = c.cookie_or("theme", "dark");
+    c.set_cookie({
+        .name = "sid",
+        .value = "tok_9f8e",
+        .path = "/",
+        .max_age_seconds = 86400,
+        .http_only = true,
+        .secure = true,
+        .same_site = goforge::web::SameSite::Strict
+    });
+    c.clear_cookie("legacy_sid"); // Emits Max-Age=0
+    c.json(200, goforge::H{{"theme", theme}});
+});</code></pre>
+    </section>
+
+    <section id="static-files">
+      <h2>4. Static Asset Server with Weak ETag &amp; Traversal Protection</h2>
+      <p>Mount any directory in one line with <code>app.serve_static("/assets", "public", "public, max-age=3600")</code>:</p>
+      <ul>
+        <li><strong>Path-Traversal Guard:</strong> Rejects <code>..</code>, NUL bytes, backslashes, and symlinks escaping <code>weakly_canonical(root_dir)</code> with <code>403 Forbidden</code>.</li>
+        <li><strong>Weak ETag &amp; Conditional GET:</strong> Emits <code>ETag: W/"&lt;size&gt;-&lt;mtime&gt;"</code> and returns <code>304 Not Modified</code> (empty body) when <code>If-None-Match</code> matches.</li>
+        <li><strong>Built-In MIME Map:</strong> Covers <code>.html</code>, <code>.css</code>, <code>.js</code>/<code>.mjs</code>, <code>.json</code>, <code>.svg</code>, <code>.png</code>, <code>.jpg</code>, <code>.gif</code>, <code>.webp</code>, <code>.ico</code>, <code>.woff2</code>, <code>.txt</code>, <code>.xml</code>, <code>.pdf</code>, <code>.wasm</code>.</li>
+      </ul>
+    </section>
+
+    <section id="new-middleware">
+      <h2>5. CORS, Security Headers, <code>X-Request-Id</code> &amp; Token-Bucket RPS Limiter</h2>
+      <pre><code class="lang-cpp">auto app = goforge::WebApp::from_config(cfg)
+    .use_request_id()                                                    // Echoes/generates X-Request-Id + c.get("request_id")
+    .use_security_headers({ .content_security_policy = "default-src 'self'" })
+    .use_cors({ .allowed_origins = {"https://app.example.com"}, .allow_credentials = true })
+    .use_rate_limit_rps({ .requests_per_sec = 50.0, .burst = 100 });     // Per-IP token bucket -&gt; 429 + Retry-After</code></pre>
+      <p><code>rate_limit_rps</code> uses a bounded <code>max_keys</code> (default <code>16384</code>) bucket map under cooperative <code>gorun::Mutex</code> so memory stays strictly capped even under distributed spoofed-IP floods, emitting <code>X-RateLimit-Limit</code>, <code>X-RateLimit-Remaining</code>, and <code>Retry-After</code> on <code>429</code>.</p>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./di.html">Forge Wire (DI)</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

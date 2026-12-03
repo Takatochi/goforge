@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HTTP/1.1 Server &amp; Parser (http/) — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>HTTP &amp; Web Layer</span> / <strong>03. HTTP/1.1 Server &amp; Parser</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/http/http_types.hpp</span>
+        <span class="badge">include/goforge/http/http_server.hpp</span>
+        <span class="badge badge-green">100% Native gorun::net (Zero Asio)</span>
+        <span class="badge badge-amber">RFC 9112 Hardened</span>
+      </div>
+      <h1>03. Native <code>gorun::net</code> HTTP/1.1 Server &amp; Parser</h1>
+      <p>
+        Built directly on <code>gorun::net::TcpListener</code> and <code>TcpStream</code> (Windows IOCP, Linux <code>epoll</code>, macOS/BSD <code>kqueue</code>)
+        with zero external networking dependencies. Spawns one lightweight green routine per connection, supports HTTP/1.1 Keep-Alive pipelining buffers,
+        enforces strict RFC 9112 anti-smuggling limits, and drains idle Keep-Alive sockets cleanly on shutdown.
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#server-config">1. HttpServerConfig (All Defaults &amp; Units)</a></li>
+        <li><a href="#types">2. HeaderMap, HttpRequest &amp; HttpResponse</a></li>
+        <li><a href="#parser">3. RFC 9112 Parser &amp; Anti-Smuggling Rules</a></li>
+        <li><a href="#connection-loop">4. Per-Connection Loop &amp; Concurrency Internals</a></li>
+        <li><a href="#graceful">5. Graceful Connection Wake &amp; Drain</a></li>
+        <li><a href="#statuses">6. Built-in Protocol Status Codes</a></li>
+      </ul>
+    </div>
+
+    <section id="server-config">
+      <h2>1. <code>HttpServerConfig</code> — Exact Defaults &amp; Tuning</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Field</th>
+              <th>Type</th>
+              <th>Default</th>
+              <th>Behavior &amp; Tuning Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>host</code></td>
+              <td><code>std::string</code></td>
+              <td><code>"127.0.0.1"</code></td>
+              <td>Bind address (use <code>"0.0.0.0"</code> in containers/production).</td>
+            </tr>
+            <tr>
+              <td><code>port</code></td>
+              <td><code>std::uint16_t</code></td>
+              <td><code>8080</code></td>
+              <td>TCP listen port. Pass <code>0</code> for OS-assigned ephemeral port (read back via <code>server.port()</code>).</td>
+            </tr>
+            <tr>
+              <td><code>max_connections</code></td>
+              <td><code>std::size_t</code></td>
+              <td><code>10000</code></td>
+              <td>Bounded via <code>gorun::Semaphore conn_sem_</code> (non-blocking <code>try_acquire()</code> on accept; excess sockets close immediately). Passing <code>0</code> clamps to <code>1024</code>.</td>
+            </tr>
+            <tr>
+              <td><code>read_timeout</code></td>
+              <td><code>std::chrono::milliseconds</code></td>
+              <td><code>15000 ms</code> (15s)</td>
+              <td>Per-read idle/Slowloris timeout passed to <code>sock.read(..., read_timeout)</code>.</td>
+            </tr>
+            <tr>
+              <td><code>write_timeout</code></td>
+              <td><code>std::chrono::milliseconds</code></td>
+              <td><code>15000 ms</code> (15s)</td>
+              <td>Per-write stall timeout passed to <code>sock.write_all(..., write_timeout)</code>.</td>
+            </tr>
+            <tr>
+              <td><code>max_header_bytes</code></td>
+              <td><code>std::size_t</code></td>
+              <td><code>16384</code> (16 KiB)</td>
+              <td>Maximum raw request line + headers size including <code>\r\n\r\n</code>. Exceeding returns <code>431</code>.</td>
+            </tr>
+            <tr>
+              <td><code>max_body_bytes</code></td>
+              <td><code>std::size_t</code></td>
+              <td><code>4194304</code> (4 MiB)</td>
+              <td>Maximum <code>Content-Length</code> payload size. Exceeding returns <code>413</code>.</td>
+            </tr>
+            <tr>
+              <td><code>connection_stack_size</code></td>
+              <td><code>gorun::StackSize</code></td>
+              <td><code>gorun::StackSize::Default</code></td>
+              <td>Green-routine stack size per connection (the accept loop itself runs on <code>StackSize::Compact</code>).</td>
+            </tr>
+            <tr>
+              <td><code>io_threads</code></td>
+              <td><code>std::size_t</code></td>
+              <td><code>2</code></td>
+              <td>Informational hint; actual OS I/O polling is managed by the native <code>gorun::net</code> poller.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="types">
+      <h2>2. <code>HeaderMap</code>, <code>HttpRequest</code> &amp; <code>HttpResponse</code></h2>
+
+      <h3><code>HeaderMap</code> (Case-Insensitive Lookup, Canonical Wire Output)</h3>
+      <ul>
+        <li><code>set(name, value)</code> &mdash; stores lowercase ASCII key while preserving original canonical name (<code>insert_or_assign</code>).</li>
+        <li><code>contains(name)</code>, <code>get(name) -&gt; std::optional&lt;std::string_view&gt;</code>, <code>get_or(name, fallback)</code>, <code>erase(name)</code>, <code>size()</code>, <code>empty()</code>, <code>for_each(fn)</code>.</li>
+      </ul>
+
+      <h3><code>HttpRequest</code></h3>
+      <p>Fields: <code>method</code>, <code>target</code> (raw path+query), <code>path</code> (before <code>?</code>), <code>raw_query</code> (after <code>?</code>), <code>version</code> (default <code>"HTTP/1.1"</code>), <code>headers</code>, <code>body</code>, <code>remote_addr</code>.</p>
+      <p><code>keep_alive() const</code> checks <code>Connection</code> header case-insensitively: <code>"close"</code> &rarr; <code>false</code>, <code>"keep-alive"</code> &rarr; <code>true</code>, otherwise defaults to <code>version == "HTTP/1.1"</code>.</p>
+
+      <h3><code>HttpResponse</code> Factory Helpers &amp; Wire Serialization</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Factory / Method</th>
+              <th>Content-Type &amp; Wire Behavior</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>HttpResponse::text(code, content)</code></td>
+              <td><code>text/plain; charset=utf-8</code></td>
+            </tr>
+            <tr>
+              <td><code>HttpResponse::json(code, raw_or_Json_or_Dto)</code></td>
+              <td><code>application/json; charset=utf-8</code>. Overloaded for <code>std::string</code>, <code>const char*</code>, <code>goforge::Json</code>, and any serializable DTO type.</td>
+            </tr>
+            <tr>
+              <td><code>HttpResponse::error(code, err_code, message)</code></td>
+              <td><code>application/json; charset=utf-8</code> with <code>{"error":"&lt;err_code&gt;","message":"&lt;message&gt;"}</code>.</td>
+            </tr>
+            <tr>
+              <td><code>HttpResponse::empty(code = 204)</code></td>
+              <td>Empty body response (default <code>204 No Content</code>).</td>
+            </tr>
+            <tr>
+              <td><code>resp.serialize(bool keep_alive) const</code></td>
+              <td>Pre-reserves <code>128 + body.size()</code> bytes, writes <code>HTTP/1.1 &lt;status&gt; &lt;reason&gt;\r\n</code>, and auto-injects <code>Server: goforge</code>, <code>Content-Length</code>, and <code>Connection: keep-alive|close</code> if absent.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="parser">
+      <h2>3. RFC 9112 Parser &amp; Anti-Smuggling Hardening</h2>
+      <p><code>parse_http_headers(raw_buf, max_header_bytes, max_body_bytes)</code> runs synchronously in <strong>&lt; 2 &mu;s</strong> with zero regexes and strictly enforces:</p>
+      <div class="grid-2">
+        <div class="card card-red">
+          <h4>RFC 9112 &sect;5.1 &mdash; Header Field Name Validation</h4>
+          <p>Every header line must contain <code>:</code> with a non-empty name. Any whitespace (<code>' '</code>, <code>'\t'</code>, <code>'\r'</code>, <code>'\n'</code>) inside a header field name &mdash; including trailing space before <code>:</code> &mdash; is rejected immediately with <code>400 Bad Request</code>.</p>
+        </div>
+        <div class="card card-red">
+          <h4>RFC 9112 &sect;6.3 &mdash; Request Smuggling Protection</h4>
+          <p>Duplicate <code>Content-Length</code> headers and any <code>Transfer-Encoding</code> header are rejected with <code>400 Bad Request</code> and <code>Connection: close</code>, preventing CL.CL and CL.TE smuggling or Keep-Alive stream desynchronization.</p>
+        </div>
+        <div class="card card-amber">
+          <h4>Strict Request Line &amp; Content-Length</h4>
+          <p>Requires exact <code>METHOD SP TARGET SP HTTP/1.[01]</code>. <code>Content-Length</code> is parsed with <code>std::from_chars</code> (full-string match, no negative numbers or trailing garbage).</p>
+        </div>
+        <div class="card card-accent">
+          <h4>Bounded Memory Guards</h4>
+          <p>Header blocks &gt; <code>max_header_bytes</code> (16 KiB) fail fast with <code>431</code> before waiting for <code>\r\n\r\n</code>. Bodies &gt; <code>max_body_bytes</code> (4 MiB) fail fast with <code>413</code> before allocating body storage.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="connection-loop">
+      <h2>4. Per-Connection Loop &amp; Runtime Internals</h2>
+      <ul>
+        <li><strong>Accept Loop:</strong> Runs on a single <code>StackSize::Compact</code> green routine. For each accepted <code>TcpStream</code>, attempts non-blocking <code>conn_sem_.try_acquire()</code>; if at <code>max_connections</code>, immediately drops the socket without allocating a handler routine.</li>
+        <li><strong>Buffer Reuse:</strong> Each connection reserves a <code>4096</code>-byte <code>recv_buf</code> and reads into a stack-allocated <code>char chunk[4096]</code>. After dispatching a request, <code>recv_buf.erase(0, total_msg_size)</code> preserves any pipelined bytes for the next Keep-Alive turn.</li>
+        <li><strong>Zero-Allocation Metrics:</strong> Tracks <code>total_requests_</code> and <code>active_connections_</code> with <code>memory_order_relaxed</code> atomics.</li>
+        <li><strong>Exception Isolation:</strong> Any uncaught exception escaping <code>handler_(req, conn_ctx)</code> is caught at the server boundary and serialized as <code>500 Internal Server Error</code> JSON without terminating the connection loop or crashing the server.</li>
+      </ul>
+
+      <pre><code class="lang-cpp">goforge::http::HttpServerConfig cfg{
+    .host = "0.0.0.0",
+    .port = 8080,
+    .max_connections = 10000,
+    .read_timeout = std::chrono::seconds(15),
+    .write_timeout = std::chrono::seconds(15),
+    .max_header_bytes = 16 * 1024,
+    .max_body_bytes = 4 * 1024 * 1024
+};
+goforge::http::HttpServer server(cfg, router.to_http_handler(&amp;provider));
+server.attach_lifecycle(lifecycle, "http-server"); // Wires on_start -&gt; start(), on_stop -&gt; stop()</code></pre>
+    </section>
+
+    <section id="graceful">
+      <h2>5. Graceful Connection Wake &amp; Drain (<code>HttpServer::stop()</code>)</h2>
+      <p>Idle HTTP/1.1 Keep-Alive connections sit blocked in <code>sock.read(..., 15000ms)</code>. Without explicit cancellation, shutdown would stall for 15 seconds. <code>HttpServer</code> eliminates this delay:</p>
+      <ol>
+        <li>Registers each live socket's <code>std::weak_ptr&lt;gorun::net::detail::CancelState&gt;</code> in <code>active_sockets_</code> keyed by monotonic <code>conn_id</code>.</li>
+        <li>On <code>stop()</code>: idempotently flips <code>running_</code> (<code>acq_rel</code>), sets <code>stopping_ = true</code>, cancels <code>server_ctx_</code>, and closes the <code>TcpListener</code>.</li>
+        <li>Snapshots all live <code>CancelState</code> pointers under <code>active_sockets_mtx_</code>, releases the lock, and calls <code>st-&gt;cancel_io()</code> on every socket &mdash; waking idle IOCP/epoll/kqueue readers in <strong>&lt; 1 ms</strong>.</li>
+        <li>Waits on <code>active_conns_wg_.wait()</code> until every in-flight response finishes writing before returning.</li>
+      </ol>
+    </section>
+
+    <section id="statuses">
+      <h2>6. Built-In Protocol Status Codes</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Trigger</th>
+              <th>Response Body / Connection</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>400 Bad Request</code></td><td>Malformed request line, invalid HTTP version, whitespace in header name, duplicate <code>Content-Length</code>, or <code>Transfer-Encoding</code>.</td><td><code>"Bad Request\n"</code>, <code>Connection: close</code></td></tr>
+            <tr><td><code>404 Not Found</code></td><td><code>HttpServer</code> started with <code>handler == nullptr</code>.</td><td><code>"Not Found\n"</code></td></tr>
+            <tr><td><code>413 Payload Too Large</code></td><td><code>Content-Length &gt; max_body_bytes</code>.</td><td><code>"Payload Too Large\n"</code>, <code>Connection: close</code></td></tr>
+            <tr><td><code>431 Request Header Fields Too Large</code></td><td>Header block exceeds <code>max_header_bytes</code>.</td><td><code>"Request Header Fields Too Large\n"</code>, <code>Connection: close</code></td></tr>
+            <tr><td><code>500 Internal Server Error</code></td><td>Uncaught exception escaping <code>HttpHandler</code>.</td><td>JSON <code>{"error":"internal_server_error","message":"..."}</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

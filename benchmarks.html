@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Internals, Microsecond Anatomy &amp; Benchmarks — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Production &amp; Performance</span> / <strong>11. Internals &amp; Microsecond Benchmarks</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">142,643 req/s Keep-Alive</span>
+        <span class="badge badge-green">69 &mu;s Median (p50)</span>
+        <span class="badge badge-purple">48.4 ms @ 300 Concurrent I/O</span>
+        <span class="badge badge-amber">21 Headers &rarr; 1 Single-Include</span>
+      </div>
+      <h1>11. Internals, Microsecond Request Timeline &amp; Production Tuning</h1>
+      <p>
+        A complete microsecond-by-microsecond breakdown of every stage an HTTP/1.1 request crosses inside <code>goforge</code>,
+        4-way benchmark measurements against Classic Async Asio, Go 1.27, and <code>std::jthread</code>, memory footprint formulas,
+        production tuning knobs, and the exact 21-header include map.
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#timeline">1. Microsecond-by-Microsecond Request Anatomy (69 &mu;s p50)</a></li>
+        <li><a href="#benchmarks">2. 4-Way HTTP/1.1 Benchmarks (16 Cores)</a></li>
+        <li><a href="#subsystems">3. Per-Subsystem Cost Reference (ns / &mu;s)</a></li>
+        <li><a href="#tuning">4. Production Memory &amp; Concurrency Tuning Guide</a></li>
+        <li><a href="#headers">5. Complete 21-Header Include Order &amp; Compile Guards</a></li>
+      </ul>
+    </div>
+
+    <section id="timeline">
+      <h2>1. Microsecond-by-Microsecond Anatomy of a 69 &mu;s Keep-Alive Request</h2>
+      <p>On a warm HTTP/1.1 Keep-Alive connection (16 logical cores, Windows x64, GCC 16.2 <code>-O3</code>, native <code>gorun::net</code> IOCP), a full JSON API round-trip breaks down approximately as follows:</p>
+
+      <div class="card">
+        <div class="timeline-row">
+          <div class="timeline-head"><span>1. Kernel TCP loopback + IOCP/epoll/kqueue completion wake</span><span>~22 &mu;s (32%)</span></div>
+          <div class="timeline-track"><div class="timeline-fill" style="width: 32%;"></div></div>
+        </div>
+        <div class="timeline-row">
+          <div class="timeline-head"><span>2. <code>gorun</code> M:N green-routine context resume</span><span>~1.2 &mu;s (2%)</span></div>
+          <div class="timeline-track"><div class="timeline-fill" style="width: 6%;"></div></div>
+        </div>
+        <div class="timeline-row">
+          <div class="timeline-head"><span>3. RFC 9112 <code>parse_http_headers()</code> (zero regex)</span><span>~1.4 &mu;s (2%)</span></div>
+          <div class="timeline-track"><div class="timeline-fill" style="width: 7%;"></div></div>
+        </div>
+        <div class="timeline-row">
+          <div class="timeline-head"><span>4. Segment Trie lookup (transparent <code>string_view</code>, 0 alloc) + stack <code>ServiceScope</code></span><span>~0.6 &mu;s (1%)</span></div>
+          <div class="timeline-track"><div class="timeline-fill" style="width: 4%;"></div></div>
+        </div>
+        <div class="timeline-row">
+          <div class="timeline-head"><span>5. Lock-free <code>MetricsRegistry</code> + zero-copy Middleware chain + Singleton DI hit</span><span>~0.5 &mu;s (1%)</span></div>
+          <div class="timeline-track"><div class="timeline-fill" style="width: 3%;"></div></div>
+        </div>
+        <div class="timeline-row">
+          <div class="timeline-head"><span>6. Handler DTO serialization (<code>nlohmann/json</code>) + <code>HttpResponse::serialize()</code></span><span>~5.3 &mu;s (8%)</span></div>
+          <div class="timeline-track"><div class="timeline-fill" style="width: 14%;"></div></div>
+        </div>
+        <div class="timeline-row">
+          <div class="timeline-head"><span>7. Kernel <code>write_all()</code> + client socket receive &amp; parse</span><span>~38 &mu;s (54%)</span></div>
+          <div class="timeline-track"><div class="timeline-fill" style="width: 54%;"></div></div>
+        </div>
+      </div>
+
+      <div class="callout perf">
+        <div class="callout-title">Key Takeaway: Framework Overhead &lt; 9 &mu;s</div>
+        Over <strong>85% of the 69 &mu;s median round-trip</strong> is kernel TCP loopback I/O. The entire <code>goforge</code> stack &mdash; HTTP/1.1 parser, RFC 9112 checks, Trie Router, Scoped DI, Recovery, Metrics ring buffer, JSON serialization, and wire framing &mdash; consumes <strong>&lt; 9 &mu;s</strong> per request.
+      </div>
+    </section>
+
+    <section id="benchmarks">
+      <h2>2. 4-Way HTTP/1.1 Benchmarks (16 Logical Cores, GCC 16.2 <code>-O3</code> vs Go 1.27)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Framework / Runtime</th>
+              <th>Keep-Alive RPS (16,000 reqs)</th>
+              <th>Median (p50)</th>
+              <th>Tail (p99)</th>
+              <th>300 Concurrent 10 ms I/O Burst</th>
+              <th>OS Threads</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>goforge</code> (100% Native <code>gorun::net</code>)</strong></td>
+              <td><strong>142,643 req/s</strong></td>
+              <td><strong>69 &mu;s</strong></td>
+              <td>1,033 &mu;s</td>
+              <td><strong>300/300 OK in 48.4 ms</strong> (6,197 req/s)</td>
+              <td>Fixed 16 M:N + poller</td>
+            </tr>
+            <tr>
+              <td>Classic Async Standalone Asio (raw callbacks)</td>
+              <td>122,001 req/s</td>
+              <td>239 &mu;s</td>
+              <td>448 &mu;s</td>
+              <td>300/300 OK in 38.5 ms</td>
+              <td>2 I/O threads</td>
+            </tr>
+            <tr>
+              <td>Native Go 1.27.4 <code>net/http</code></td>
+              <td>42,504 req/s</td>
+              <td>524 &mu;s</td>
+              <td>4,234 &mu;s</td>
+              <td>214/300 OK in 42.6 ms</td>
+              <td>M:N goroutine pool</td>
+            </tr>
+            <tr>
+              <td>Standard C++20 (<code>std::jthread</code> raw socket)</td>
+              <td>165,680 req/s</td>
+              <td>36 &mu;s</td>
+              <td>161 &mu;s</td>
+              <td>300/300 OK in 61.6 ms</td>
+              <td><strong>300 OS threads</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="subsystems">
+      <h2>3. Per-Subsystem Latency &amp; Complexity Budget</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Operation</th><th>Typical Cost</th><th>Complexity &amp; Locking</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>ServiceProvider::resolve&lt;Singleton&gt;()</code> (post-init)</td><td>15 &ndash; 35 ns</td><td>O(1), <strong>lock-free</strong> (<code>atomic&lt;bool&gt;::acquire</code>)</td></tr>
+            <tr><td><code>MetricsRegistry::middleware()</code></td><td>&lt; 45 ns</td><td>O(1), <strong>lock-free</strong> (relaxed atomics + 4096 ring buffer)</td></tr>
+            <tr><td><code>Router</code> static segment match</td><td>80 &ndash; 200 ns</td><td>O(S segments), 0 heap allocs (transparent <code>string_view</code>)</td></tr>
+            <tr><td><code>parse_http_headers()</code></td><td>0.8 &ndash; 2.0 &mu;s</td><td>O(header bytes), single-pass scan</td></tr>
+            <tr><td><code>BlockingPool::run()</code> handoff</td><td>12 &ndash; 30 &mu;s</td><td>OS <code>cv.notify_one()</code> + 1-slot <code>gorun::Channel</code></td></tr>
+            <tr><td><code>BladeEngine::render()</code> (cached AST)</td><td>15 &ndash; 60 &mu;s</td><td>AST walk into 2048-byte pre-reserved buffer</td></tr>
+            <tr><td><code>LiveEngine</code> action (<code>POST /__goforge/live/action</code>)</td><td>0.15 &ndash; 0.8 ms</td><td>Per-session <code>gorun::Mutex</code> + Blade render + JSON response</td></tr>
+            <tr><td><code>SqliteDriver</code> WAL point SELECT / INSERT</td><td>0.05 &ndash; 0.4 ms</td><td>Offloaded onto <code>BlockingPool</code>, <code>PRAGMA synchronous=NORMAL</code></td></tr>
+            <tr><td><code>HttpServer::stop()</code> idle Keep-Alive wake</td><td>&lt; 1 ms</td><td>Calls <code>CancelState::cancel_io()</code> on every live socket</td></tr>
+            <tr><td><code>App::run_until_signal()</code> Ctrl+C reaction</td><td>&le; 25 ms</td><td>Lock-free atomic flag polled every 25 ms via <code>gorun::select</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tuning">
+      <h2>4. Production Memory &amp; Concurrency Tuning Guide</h2>
+      <div class="grid-2">
+        <div class="card card-accent">
+          <h4>1. Green-Routine Stack Size</h4>
+          <p>Tune <code>HttpServerConfig::connection_stack_size</code> (<code>gorun::StackSize::Compact</code> vs <code>Default</code>) when holding 5,000&ndash;50,000 idle Keep-Alive connections simultaneously. The accept loop already runs on <code>StackSize::Compact</code>.</p>
+        </div>
+        <div class="card card-green">
+          <h4>2. Blade Production Mode</h4>
+          <p>Pass <code>hot_reload = false</code> in production so <code>BladeEngine</code> never calls <code>std::filesystem::last_write_time</code> per request; enable <code>hot_reload = true</code> in development for zero-recompile template editing.</p>
+        </div>
+        <div class="card card-amber">
+          <h4>3. BlockingPool Sizing</h4>
+          <p>Keep <code>AppConfig::blocking_pool_threads</code> aligned with DB concurrency (4&ndash;8 for embedded SQLite WAL; match connection pool size for Postgres/MySQL). Avoid running synchronous C calls directly on M:N workers.</p>
+        </div>
+        <div class="card card-purple">
+          <h4>4. Livewire Session Bounds</h4>
+          <p>Adjust <code>LiveConfig::session_ttl</code> (default <code>30 min</code>) and <code>max_sessions</code> (default <code>4096</code>) based on expected concurrent dashboard tabs, and keep <code>poll_interval_ms()</code> &ge; <code>1500&ndash;3000 ms</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="headers">
+      <h2>5. Complete 21-Header Include Map &amp; Compile Flags</h2>
+      <p>Including <code>#include "goforge/goforge.hpp"</code> (or the amalgamated <code>single_include/goforge/goforge.hpp</code>) pulls all 21 headers in strict dependency order:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>#</th><th>Header</th><th>Compile Guard</th><th>Module</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>1</td><td><code>goforge/json.hpp</code></td><td>always</td><td>Typed JSON, <code>std::optional</code> ADL, <code>GOFORGE_JSON_DTO*</code></td></tr>
+            <tr><td>2</td><td><code>goforge/query.hpp</code></td><td>always</td><td>LINQ <code>QuerySeq</code>, Expression Trees, <code>GOFORGE_MODEL_TABLE</code></td></tr>
+            <tr><td>3</td><td><code>goforge/di.hpp</code></td><td>always</td><td>modular DI container, lifetimes, graph validation</td></tr>
+            <tr><td>4</td><td><code>goforge/lifecycle.hpp</code></td><td>always</td><td>FIFO/LIFO hooks + automatic rollback</td></tr>
+            <tr><td>5</td><td><code>goforge/blocking_pool.hpp</code></td><td>always</td><td>OS <code>std::jthread</code> pool bridged to <code>gorun::Channel</code></td></tr>
+            <tr><td>6</td><td><code>goforge/app.hpp</code></td><td>always</td><td><code>AppBuilder</code>, <code>App</code>, <code>run_until_signal()</code></td></tr>
+            <tr><td>7</td><td><code>goforge/http/http_types.hpp</code></td><td>always</td><td><code>HeaderMap</code>, <code>HttpRequest</code>, <code>HttpResponse</code>, RFC 9112 parser</td></tr>
+            <tr><td>8</td><td><code>goforge/web/context.hpp</code></td><td>always</td><td><code>HttpContext</code>, zero-copy views, <code>sleep_with_context</code></td></tr>
+            <tr><td>9</td><td><code>goforge/web/extractors.hpp</code></td><td>always</td><td><code>Body</code>, <code>Path</code>, <code>Query</code>, <code>Header</code>, <code>ApiResponse</code>, <code>Result</code></td></tr>
+            <tr><td>10</td><td><code>goforge/web/router.hpp</code></td><td>always</td><td>Segment Trie <code>Router</code>, <code>RouteGroup</code>, DI handler adapter</td></tr>
+            <tr><td>11</td><td><code>goforge/web/middleware.hpp</code></td><td>always</td><td><code>recovery</code>, <code>request_logger</code>, <code>timeout</code>, <code>rate_limit</code>, <code>bearer_auth</code></td></tr>
+            <tr><td>12</td><td><code>goforge/web/blade.hpp</code></td><td>always</td><td>Forge Templates AST compiler &amp; hot-reload engine</td></tr>
+            <tr><td>13</td><td><code>goforge/web/live.hpp</code></td><td>always</td><td>Livewire <code>Component</code>, <code>BladeComponent</code>, <code>LiveEngine</code>, <code>live.js</code></td></tr>
+            <tr><td>14</td><td><code>goforge/obs/logger.hpp</code></td><td>always</td><td>RFC-8259 <code>StructuredLogger</code></td></tr>
+            <tr><td>15</td><td><code>goforge/obs/metrics.hpp</code></td><td>always</td><td>Lock-free <code>MetricsRegistry</code> &amp; <code>HealthRegistry</code></td></tr>
+            <tr><td>16</td><td><code>goforge/http/http_server.hpp</code></td><td><code>!defined(GORUN_DISABLE_NET)</code></td><td>Native <code>gorun::net</code> TCP HTTP/1.1 server</td></tr>
+            <tr><td>17</td><td><code>goforge/web_app.hpp</code></td><td>always</td><td><code>WebApp</code> facade, <code>ControllerGroup</code>, <code>WebGroup</code></td></tr>
+            <tr><td>18</td><td><code>goforge/data/sql_compiler.hpp</code></td><td>always</td><td>Multi-dialect SQL AST compiler (SQLite/Postgres/MySQL)</td></tr>
+            <tr><td>19</td><td><code>goforge/data/driver.hpp</code></td><td>always</td><td><code>IDbDriver</code>, <code>DbError</code>, <code>RecordingDbDriver</code></td></tr>
+            <tr><td>20</td><td><code>goforge/data/db_context.hpp</code></td><td>always</td><td><code>DbContext</code>, <code>DbSet&lt;T&gt;</code>, UoW, <code>Migration</code></td></tr>
+            <tr><td>21</td><td><code>goforge/data/sqlite_driver.hpp</code></td><td><code>GOFORGE_HAS_SQLITE == 1</code></td><td>Embedded SQLite 3 WAL driver</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

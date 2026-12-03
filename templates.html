@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Official Starter Templates &amp; Boilerplates — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Cookbook &amp; Boilerplates</span> / <strong>16. Starter Templates</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">4 Ready-to-Build Starter Kits</span>
+        <span class="badge badge-green">templates/ in Repo</span>
+        <span class="badge badge-purple">1-Click Copy &amp; Download</span>
+        <span class="badge badge-amber">CMake FetchContent v1.0.0</span>
+      </div>
+      <h1>16. Official Starter Templates &amp; Project Boilerplates</h1>
+      <p>
+        Bootstrap a new <code>goforge v1.0.0</code> project in seconds. Every template below lives as real, ready-to-build files
+        under <code>templates/</code> in the GitHub repository &mdash; browse, copy, or download individual files directly from this page.
+      </p>
+    </div>
+
+    <section id="overview">
+      <h2>Choose Your Starter Kit</h2>
+      <div class="grid-2">
+        <a class="card card-green" href="#tpl-1" style="text-decoration:none;display:block;">
+          <h4>01. Minimal High-Speed JSON API &rarr;</h4>
+          <p style="margin:0;">30 lines of C++20, zero SQLite dependency, DTO validation, <code>/healthz</code> &amp; <code>/metrics</code>. Compiles in seconds.</p>
+        </a>
+        <a class="card card-accent" href="#tpl-2" style="text-decoration:none;display:block;">
+          <h4>02. REST API + Forge Data SQLite 3 CRUD &rarr;</h4>
+          <p style="margin:0;">Full <code>DbContext</code> / <code>DbSet&lt;T&gt;</code>, <code>GOFORGE_MODEL_TABLE</code>, zero-lambda controller, search &amp; pagination.</p>
+        </a>
+        <a class="card card-purple" href="#tpl-3" style="text-decoration:none;display:block;">
+          <h4>03. Forge Templates + Livewire Dashboard &rarr;</h4>
+          <p style="margin:0;">Real <code>.blade.html</code> layouts + <code>BladeComponent</code> + 3s live polling + toasts + zero-recompile hot-reload.</p>
+        </a>
+        <a class="card card-amber" href="#tpl-4" style="text-decoration:none;display:block;">
+          <h4>04. Enterprise Clean Architecture + Docker &rarr;</h4>
+          <p style="margin:0;">SOLID 5/5 DI layers, <code>AppBuilder</code>, migrations lifecycle hook, graceful shutdown &amp; multi-stage non-root <code>Dockerfile</code>.</p>
+        </a>
+      </div>
+
+      <div class="callout info">
+        <div class="callout-title">Quick Clone Any Template Locally</div>
+        <pre><code>git clone --depth 1 --branch v1.0.0 https://github.com/Takatochi/goforge.git /tmp/goforge
+cp -r /tmp/goforge/templates/03-blade-livewire-dashboard ./my-dashboard
+cd my-dashboard &amp;&amp; cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release &amp;&amp; cmake --build build</code></pre>
+      </div>
+    </section>
+
+    <!-- TEMPLATE 1 -->
+    <section id="tpl-1">
+      <h2>01. Minimal High-Speed JSON API (<code>templates/01-minimal-api/</code>)</h2>
+      <p>Zero external DB dependencies (<code>GOFORGE_ENABLE_SQLITE=OFF</code>), typed DTO validation (`400`/`422`), and full observability out of the box.</p>
+      <div data-tab-group>
+        <div class="tab-bar">
+          <button type="button" class="tab-btn active" data-tab="t1-main">src/main.cpp</button>
+          <button type="button" class="tab-btn" data-tab="t1-cmake">CMakeLists.txt</button>
+          <button type="button" class="btn btn-secondary" style="margin-left:auto;padding:0.3rem 0.7rem;font-size:0.75rem;" onclick="gfDownloadText('main.cpp','code-t1-main')">&#8595; Download main.cpp</button>
+        </div>
+        <div data-tab-panel="t1-main">
+          <pre id="code-t1-main"><code class="lang-cpp">#include "goforge/goforge.hpp"
+
+using namespace goforge;
+
+struct EchoDto {
+    std::string message;
+    std::optional&lt;std::string&gt; tag;
+
+    std::optional&lt;std::string&gt; validate() const {
+        if (message.empty()) return "message must not be empty";
+        return std::nullopt;
+    }
+};
+GOFORGE_JSON_DTO_DEFAULT(EchoDto, message, tag)
+
+int main() {
+    auto app = WebApp::create({.host = "127.0.0.1", .port = 8080})
+        .use_defaults();
+
+    app.get("/api/ping", []() {
+        return H{{"status", "ok"}, {"framework", "goforge v1.0.0"}};
+    });
+
+    app.post("/api/echo", [](Body&lt;EchoDto&gt; dto) {
+        return created(*dto);
+    });
+
+    app.run();
+}</code></pre>
+        </div>
+        <div data-tab-panel="t1-cmake" style="display:none;">
+          <pre id="code-t1-cmake"><code>cmake_minimum_required(VERSION 3.20)
+project(goforge_minimal_api LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(GOFORGE_ENABLE_SQLITE OFF CACHE BOOL "" FORCE)
+
+include(FetchContent)
+FetchContent_Declare(
+    goforge
+    GIT_REPOSITORY https://github.com/Takatochi/goforge.git
+    GIT_TAG        v1.0.0
+)
+FetchContent_MakeAvailable(goforge)
+
+add_executable(minimal_api src/main.cpp)
+target_link_libraries(minimal_api PRIVATE goforge::goforge)</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TEMPLATE 2 -->
+    <section id="tpl-2">
+      <h2>02. REST API + Forge Data SQLite 3 CRUD (<code>templates/02-rest-sqlite-crud/</code>)</h2>
+      <p>Full persistent SQLite WAL database offloaded onto <code>BlockingPool</code>, automatic schema creation, <code>icontains</code> search, and paginated JSON.</p>
+      <div data-tab-group>
+        <div class="tab-bar">
+          <button type="button" class="tab-btn active" data-tab="t2-main">src/main.cpp</button>
+          <button type="button" class="tab-btn" data-tab="t2-cmake">CMakeLists.txt</button>
+          <button type="button" class="btn btn-secondary" style="margin-left:auto;padding:0.3rem 0.7rem;font-size:0.75rem;" onclick="gfDownloadText('main.cpp','code-t2-main')">&#8595; Download main.cpp</button>
+        </div>
+        <div data-tab-panel="t2-main">
+          <pre id="code-t2-main"><code class="lang-cpp">#include "goforge/goforge.hpp"
+
+using namespace goforge;
+using namespace goforge::query;
+using namespace goforge::data;
+
+struct Task {
+    std::int64_t id{0};
+    std::string title;
+    bool done{false};
+    std::optional&lt;std::string&gt; notes;
+};
+GOFORGE_MODEL_TABLE(Task, "tasks", id, title, done, notes)
+
+struct CreateTaskDto {
+    std::string title;
+    std::optional&lt;std::string&gt; notes;
+    std::optional&lt;std::string&gt; validate() const {
+        if (title.empty()) return "title is required";
+        return std::nullopt;
+    }
+};
+GOFORGE_JSON_DTO_DEFAULT(CreateTaskDto, title, notes)
+
+struct TaskController {
+    DbContext&amp; db;
+    explicit TaskController(DbContext&amp; ctx) : db(ctx) {}
+
+    ApiResponse create(Body&lt;CreateTaskDto&gt; dto) {
+        Task t{0, dto-&gt;title, false, dto-&gt;notes};
+        db.add(t);
+        db.save_changes();
+        return created(t);
+    }
+
+    Page&lt;Task&gt; list(Query&lt;"q"&gt; q, Query&lt;"page", int&gt; page) const {
+        auto ds = db.set&lt;Task&gt;();
+        if (q &amp;&amp; !q-&gt;empty()) ds = ds.where(col(&amp;Task::title).icontains(*q));
+        return ds.order_by_desc(&amp;Task::id).paginate(page.value_or(1), 20);
+    }
+
+    std::optional&lt;Task&gt; get(Path&lt;"id", std::int64_t&gt; id) const { return db.set&lt;Task&gt;().find(*id); }
+    ApiResponse remove(Path&lt;"id", std::int64_t&gt; id) {
+        return db.set&lt;Task&gt;().remove_now(*id) ? no_content() : not_found("task not found");
+    }
+};
+
+int main() {
+    auto app = WebApp::create({.host = "127.0.0.1", .port = 8080})
+        .use_defaults()
+        .provide([]() -&gt; std::shared_ptr&lt;IDbDriver&gt; { return SqliteDriver::open("tasks.db"); })
+        .scoped&lt;DbContext, std::shared_ptr&lt;IDbDriver&gt;, BlockingPool&amp;&gt;()
+        .invoke([](std::shared_ptr&lt;IDbDriver&gt; drv, BlockingPool&amp; pool, Lifecycle&amp; lc) {
+            lc.append({ .name = "sqlite-schema", .on_start = [drv, &amp;pool](gorun::Context) {
+                DbContext db(drv, pool);
+                db.ensure_created&lt;Task&gt;();
+            }});
+        });
+
+    app.controller&lt;TaskController, DbContext&gt;("/api/v1/tasks")
+       .post("", &amp;TaskController::create)
+       .get("", &amp;TaskController::list)
+       .get("/:id", &amp;TaskController::get)
+       .del("/:id", &amp;TaskController::remove);
+
+    app.run();
+}</code></pre>
+        </div>
+        <div data-tab-panel="t2-cmake" style="display:none;">
+          <pre id="code-t2-cmake"><code>cmake_minimum_required(VERSION 3.20)
+project(goforge_rest_sqlite_crud LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+include(FetchContent)
+FetchContent_Declare(
+    goforge
+    GIT_REPOSITORY https://github.com/Takatochi/goforge.git
+    GIT_TAG        v1.0.0
+)
+FetchContent_MakeAvailable(goforge)
+
+add_executable(rest_sqlite_crud src/main.cpp)
+target_link_libraries(rest_sqlite_crud PRIVATE goforge::goforge)</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TEMPLATE 3 -->
+    <section id="tpl-3">
+      <h2>03. Forge Templates + Livewire Dashboard (<code>templates/03-blade-livewire-dashboard/</code>)</h2>
+      <p>Full server-driven reactive UI with real <code>.blade.html</code> layout inheritance, 3-second auto-polling, toast notifications, and live hot-reload.</p>
+      <div data-tab-group>
+        <div class="tab-bar">
+          <button type="button" class="tab-btn active" data-tab="t3-main">src/main.cpp</button>
+          <button type="button" class="tab-btn" data-tab="t3-dash">views/dashboard.blade.html</button>
+          <button type="button" class="tab-btn" data-tab="t3-layout">views/layouts/app.blade.html</button>
+          <button type="button" class="tab-btn" data-tab="t3-cmake">CMakeLists.txt</button>
+          <button type="button" class="btn btn-secondary" style="margin-left:auto;padding:0.3rem 0.7rem;font-size:0.75rem;" onclick="gfDownloadText('dashboard.blade.html','code-t3-dash')">&#8595; Download Blade</button>
+        </div>
+        <div data-tab-panel="t3-main">
+          <pre id="code-t3-main"><code class="lang-cpp">#include &lt;vector&gt;
+#include "goforge/goforge.hpp"
+
+using namespace goforge;
+
+struct TodoItem { int id{0}; std::string title; bool done{false}; };
+GOFORGE_JSON_DTO(TodoItem, id, title, done)
+
+class TodoStore {
+    mutable gorun::Mutex mtx_;
+    int next_id_{3};
+    std::vector&lt;TodoItem&gt; items_{
+        {1, "Explore Forge Templates templates in C++20", true},
+        {2, "Edit views/dashboard.blade.html with live hot-reload", false}
+    };
+public:
+    std::vector&lt;TodoItem&gt; list() const { std::lock_guard lk(mtx_); return items_; }
+    void add(std::string title) { std::lock_guard lk(mtx_); items_.push_back({next_id_++, std::move(title), false}); }
+    void toggle(int id) { std::lock_guard lk(mtx_); for (auto&amp; it : items_) if (it.id == id) it.done = !it.done; }
+};
+
+class DashboardPage final : public live::BladeComponent {
+    TodoStore&amp; store_;
+    std::string draft_;
+public:
+    DashboardPage(blade::BladeEngine&amp; blade, TodoStore&amp; store) : BladeComponent(&amp;blade), store_(store) {}
+    std::string view_name() const override { return "dashboard"; }
+    std::string page_title() const override { return "goforge Blade + Livewire Starter"; }
+    std::uint32_t poll_interval_ms() const noexcept override { return 3000; }
+
+    void on_event(const live::ActionEvent&amp; ev) override {
+        if (ev.name == "add") {
+            if (auto title = ev.input_or("title"); !title.empty()) {
+                store_.add(title); draft_.clear(); notify("Added: " + title);
+            }
+        } else if (ev.name == "toggle") {
+            store_.toggle(std::stoi(ev.arg_or("id", "0")));
+        }
+    }
+
+    Json view_data() const override {
+        auto items = store_.list();
+        int done = 0; for (const auto&amp; it : items) if (it.done) ++done;
+        return H{{"items", items}, {"total", items.size()}, {"done_count", done}, {"draft", draft_}};
+    }
+};
+
+int main() {
+    auto app = WebApp::create({.host = "127.0.0.1", .port = 8080})
+        .singleton&lt;TodoStore&gt;()
+        .use_defaults();
+    app.blade().set_views_dir("views", /*hot_reload=*/true);
+    app.live&lt;DashboardPage, blade::BladeEngine, TodoStore&gt;("/");
+    app.run();
+}</code></pre>
+        </div>
+        <div data-tab-panel="t3-dash" style="display:none;">
+          <pre id="code-t3-dash"><code>@extends('layouts.app')
+@section('heading', 'Live Task Board')
+@section('content')
+  &lt;p style="color:#9ca3af;margin-bottom:16px;"&gt;
+    Completed &lt;strong&gt;{{ done_count }}&lt;/strong&gt; of &lt;strong&gt;{{ total }}&lt;/strong&gt; tasks &amp;middot; auto-syncs every 3s
+  &lt;/p&gt;
+
+  &lt;form gf-submit="add" style="display:flex;gap:8px;margin-bottom:20px;"&gt;
+    &lt;input name="title" gf-model="title" value="{{ draft }}" placeholder="New task title..." /&gt;
+    &lt;button type="submit"&gt;+ Add Task&lt;/button&gt;
+  &lt;/form&gt;
+
+  @forelse(items as it)
+    &lt;div class="row @if(it.done)done@endif"&gt;
+      &lt;span&gt;#{{ loop.iteration }} {{ it.title }}&lt;/span&gt;
+      &lt;button type="button" gf-click="toggle" gf-arg-id="{{ it.id }}"&gt;
+        @if(it.done)Reopen@elseComplete@endif
+      &lt;/button&gt;
+    &lt;/div&gt;
+  @empty
+    &lt;p&gt;No tasks yet!&lt;/p&gt;
+  @endforelse
+@endsection</code></pre>
+        </div>
+        <div data-tab-panel="t3-layout" style="display:none;">
+          <pre id="code-t3-layout"><code>{{-- Shared Layout Template --}}
+&lt;div style="max-width:720px;margin:40px auto;font-family:Inter,system-ui,sans-serif;color:#f3f4f6;"&gt;
+  &lt;header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;"&gt;
+    &lt;h1 style="margin:0;font-size:24px;"&gt;@yield('heading', 'goforge App')&lt;/h1&gt;
+    &lt;span&gt;Blade + Livewire v1.0.0&lt;/span&gt;
+  &lt;/header&gt;
+  @yield('content')
+&lt;/div&gt;</code></pre>
+        </div>
+        <div data-tab-panel="t3-cmake" style="display:none;">
+          <pre id="code-t3-cmake"><code>cmake_minimum_required(VERSION 3.20)
+project(goforge_blade_livewire_dashboard LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(GOFORGE_ENABLE_SQLITE OFF CACHE BOOL "" FORCE)
+
+include(FetchContent)
+FetchContent_Declare(goforge GIT_REPOSITORY https://github.com/Takatochi/goforge.git GIT_TAG v1.0.0)
+FetchContent_MakeAvailable(goforge)
+
+add_executable(blade_dashboard src/main.cpp)
+target_link_libraries(blade_dashboard PRIVATE goforge::goforge)</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TEMPLATE 4 -->
+    <section id="tpl-4">
+      <h2>04. Enterprise Clean Architecture + Docker (<code>templates/04-clean-architecture-service/</code>)</h2>
+      <p>Full SOLID composition root using <code>AppBuilder</code>, narrow repository interfaces, ordered Lifecycle migrations &rarr; HTTP listener, and a production multi-stage non-root <code>Dockerfile</code>.</p>
+      <div data-tab-group>
+        <div class="tab-bar">
+          <button type="button" class="tab-btn active" data-tab="t4-app">include/service/app.hpp</button>
+          <button type="button" class="tab-btn" data-tab="t4-main">src/main.cpp</button>
+          <button type="button" class="tab-btn" data-tab="t4-docker">Dockerfile</button>
+          <button type="button" class="btn btn-secondary" style="margin-left:auto;padding:0.3rem 0.7rem;font-size:0.75rem;" onclick="gfDownloadText('Dockerfile','code-t4-docker')">&#8595; Download Dockerfile</button>
+        </div>
+        <div data-tab-panel="t4-app">
+          <pre id="code-t4-app"><code class="lang-cpp">#pragma once
+#include &lt;memory&gt;
+#include &lt;string&gt;
+#include "goforge/goforge.hpp"
+
+namespace svc {
+struct AppSection {
+    std::string environment{"development"}, host{"0.0.0.0"}, sqlite_path{":memory:"};
+    std::uint16_t port{8080};
+};
+struct Order { std::int64_t id{0}; std::string customer; std::int64_t amount_cents{0}; std::string status{"created"}; };
+GOFORGE_JSON_DTO_DEFAULT(Order, id, customer, amount_cents, status)
+} // namespace svc
+// Specialize goforge::query::EntityMeta&lt;svc::Order&gt; at global scope (see templates/04-clean-architecture-service/include/service/app.hpp)
+namespace svc {
+
+struct CreateOrderDto {
+    std::string customer; std::int64_t amount_cents{0};
+    std::optional&lt;std::string&gt; validate() const {
+        if (customer.empty()) return "customer is required";
+        if (amount_cents &lt;= 0) return "amount_cents must be &gt; 0";
+        return std::nullopt;
+    }
+};
+GOFORGE_JSON_DTO_DEFAULT(CreateOrderDto, customer, amount_cents)
+
+struct IOrderRepository {
+    virtual ~IOrderRepository() = default;
+    virtual Order create(const CreateOrderDto&amp;) = 0;
+    virtual goforge::query::Page&lt;Order&gt; list(std::size_t page, std::size_t size) = 0;
+};
+
+class SqliteOrderRepository final : public IOrderRepository {
+    std::shared_ptr&lt;goforge::data::IDbDriver&gt; drv_;
+    goforge::BlockingPool&amp; pool_;
+public:
+    SqliteOrderRepository(std::shared_ptr&lt;goforge::data::IDbDriver&gt; d, goforge::BlockingPool&amp; p) : drv_(std::move(d)), pool_(p) {}
+    Order create(const CreateOrderDto&amp; dto) override {
+        goforge::data::DbContext db(drv_, pool_);
+        Order o{0, dto.customer, dto.amount_cents, "created"};
+        db.add(o); db.save_changes(); return o;
+    }
+    goforge::query::Page&lt;Order&gt; list(std::size_t page, std::size_t size) override {
+        goforge::data::DbContext db(drv_, pool_);
+        return db.set&lt;Order&gt;().order_by_desc(&amp;Order::id).paginate(page, size);
+    }
+};
+
+struct OrderController {
+    IOrderRepository&amp; repo;
+    explicit OrderController(IOrderRepository&amp; r) : repo(r) {}
+    goforge::ApiResponse create(goforge::Body&lt;CreateOrderDto&gt; dto) { return goforge::created(repo.create(*dto)); }
+    goforge::query::Page&lt;Order&gt; list(goforge::Query&lt;"page", int&gt; page) const { return repo.list(page.value_or(1), 20); }
+};
+} // Full AppBuilder wiring in templates/04-clean-architecture-service/include/service/app.hpp</code></pre>
+        </div>
+        <div data-tab-panel="t4-main" style="display:none;">
+          <pre id="code-t4-main"><code class="lang-cpp">#include &lt;cstdlib&gt;
+#include "service/app.hpp"
+
+int main() {
+    svc::AppSection cfg;
+    if (const char* env = std::getenv("APP_ENV"))     cfg.environment = env;
+    if (const char* db  = std::getenv("SQLITE_PATH")) cfg.sqlite_path = db;
+    if (const char* p   = std::getenv("APP_PORT"))    cfg.port = static_cast&lt;std::uint16_t&gt;(std::stoi(p));
+
+    auto app = svc::build_app(cfg);
+    app-&gt;run_until_signal();
+    return 0;
+}</code></pre>
+        </div>
+        <div data-tab-panel="t4-docker" style="display:none;">
+          <pre id="code-t4-docker"><code>FROM gcc:14-bookworm AS builder
+RUN apt-get update &amp;&amp; apt-get install -y --no-install-recommends cmake ninja-build git libsqlite3-dev \
+    &amp;&amp; rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release &amp;&amp; cmake --build build --parallel &amp;&amp; strip build/clean_service
+
+FROM debian:bookworm-slim
+RUN apt-get update &amp;&amp; apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates \
+    &amp;&amp; rm -rf /var/lib/apt/lists/* &amp;&amp; useradd -u 1000 -m appuser
+WORKDIR /app
+COPY --from=builder /src/build/clean_service /app/clean_service
+USER 1000:1000
+ENV APP_ENV=production APP_PORT=8080 SQLITE_PATH=/tmp/service.db
+EXPOSE 8080
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/app/clean_service"]</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./getting-started.html">Getting Started</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Trie Router, HttpContext &amp; Middleware — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>HTTP &amp; Web Layer</span> / <strong>04. Trie Router, Context &amp; Middleware</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/web/router.hpp</span>
+        <span class="badge">include/goforge/web/context.hpp</span>
+        <span class="badge">include/goforge/web/middleware.hpp</span>
+        <span class="badge badge-green">Zero-Copy Dispatch + O(S) Trie</span>
+      </div>
+      <h1>04. Forge Segment Trie Router, <code>HttpContext</code> &amp; Middleware</h1>
+      <p>
+        Zero-allocation static segment matching via C++20 transparent <code>std::string_view</code> hashing, automatic RFC 9110 <code>405 Method Not Allowed</code> + sorted <code>Allow</code> headers,
+        nested <code>RouteGroup</code> snapshots, two-phase Extractor &rarr; DI handler adaptation with Transient pinning, and cooperative onion-model middleware.
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#trie">1. Segment Trie Priority &amp; Complexity</a></li>
+        <li><a href="#router-api">2. Router &amp; RouteGroup API</a></li>
+        <li><a href="#adaptation">3. Two-Phase Handler Adaptation &amp; DI Pinning</a></li>
+        <li><a href="#context">4. Complete HttpContext API</a></li>
+        <li><a href="#middleware">5. Built-In Middleware Reference</a></li>
+      </ul>
+    </div>
+
+    <section id="trie">
+      <h2>1. Segment Trie Matching, Priority &amp; Registration Validation</h2>
+      <p>
+        <code>Router</code> maintains a per-HTTP-method segment trie (<code>std::unordered_map&lt;std::string, std::unique_ptr&lt;TrieNode&gt;&gt;</code>).
+        Static children use C++20 transparent <code>StringViewHash</code> + <code>std::equal_to&lt;&gt;</code> so lookup across <code>S</code> path segments takes <strong>O(S)</strong> with <strong>zero heap allocations</strong>.
+      </p>
+
+      <div class="grid-3">
+        <div class="card card-green">
+          <h4>Priority 1: Static Segment</h4>
+          <p>Exact match (<code>/users/me</code>) always wins over parameter and wildcard children in O(1) per segment.</p>
+        </div>
+        <div class="card card-accent">
+          <h4>Priority 2: Parameter <code>:name</code></h4>
+          <p>Captures one segment (<code>/users/:id</code>), URL-decoded with <code>plus_as_space=false</code> (<code>+</code> stays literal). Backtracks cleanly if subtree misses.</p>
+        </div>
+        <div class="card card-purple">
+          <h4>Priority 3: Wildcard <code>*name</code></h4>
+          <p>Must be the final segment (<code>/static/*filepath</code>). Joins remaining decoded segments with <code>'/'</code>; also matches empty trailing slash (<code>/static/</code> &rarr; <code>""</code>).</p>
+        </div>
+      </div>
+
+      <h3>Automatic <code>404</code> &amp; <code>405 Method Not Allowed</code></h3>
+      <ul>
+        <li>If <code>req.method</code> misses, <code>Router::dispatch()</code> probes all other registered HTTP method tries for <code>req.path</code>.</li>
+        <li>If &ge;1 other method matches, it sets <code>Allow: DELETE, GET, POST</code> (sorted alphabetically, comma-separated) and returns <strong><code>405 {"error":"method_not_allowed"}</code></strong>.</li>
+        <li>If no method matches, it executes the custom <code>no_route(handler)</code> or default <strong><code>404 {"error":"not_found"}</code></strong>. Global middlewares wrap 404/405 responses too.</li>
+        <li><strong>Registration Validation:</strong> Throws <code>std::invalid_argument</code> if <code>*wildcard</code> is not last, param/wildcard name is empty (<code>:</code> or <code>*</code>), or conflicting parameter names share the same trie position.</li>
+      </ul>
+    </section>
+
+    <section id="router-api">
+      <h2>2. <code>Router</code> &amp; <code>RouteGroup</code> API</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Method</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>use(HandlerFunc mw)</code></td><td>Appends middleware globally (<code>Router</code>) or to group snapshot (<code>RouteGroup</code>). Group middlewares are baked into <code>TrieNode::chain</code> at route registration time.</td></tr>
+            <tr><td><code>group(std::string_view prefix)</code></td><td>Creates a nested <code>RouteGroup</code> inheriting parent prefix and current middleware snapshot.</td></tr>
+            <tr><td><code>get / post / put / del / patch / head / options(path, fn)</code><br/><code>handle(method, path, fn)</code></td><td>Registers any lambda, function pointer, or controller method pointer (<code>&amp;Ctrl::method</code>). Re-registering the same method+path overwrites the endpoint chain.</td></tr>
+            <tr><td><code>no_route(HandlerFunc)</code></td><td>Sets custom fallback 404 handler.</td></tr>
+            <tr><td><code>dispatch(req, go_ctx, provider) const -&gt; HttpResponse</code></td><td>In-memory zero-socket dispatch (creates stack-local <code>std::optional&lt;ServiceScope&gt;</code> when <code>provider != nullptr</code>). Ideal for microsecond unit tests.</td></tr>
+            <tr><td><code>to_http_handler(provider) const</code></td><td>Returns a <code>HttpHandler</code> closure ready to pass to <code>HttpServer</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="adaptation">
+      <h2>3. Two-Phase Handler Adaptation &amp; Zero-Copy Dispatch</h2>
+      <p>Every route handler runs through <code>adapt_handler</code> at registration time:</p>
+      <ul>
+        <li><strong>Fast Path:</strong> Direct <code>void(HttpContext&amp;)</code> handlers incur <strong>zero wrapper overhead</strong>.</li>
+        <li><strong>Phase 1 &mdash; HTTP Extractors First:</strong> All <code>Body&lt;T&gt;</code>, <code>Path&lt;...&gt;</code>, <code>Query&lt;...&gt;</code>, and <code>Header&lt;...&gt;</code> parameters are extracted into a tuple first. If any fails (<code>400</code>/<code>422</code>), dispatch short-circuits immediately <em>before</em> touching DI or calling your handler.</li>
+        <li><strong>Phase 2 &mdash; DI Resolution &amp; Transient Pinning:</strong> Resolves <code>HttpContext&amp;</code>, <code>ServiceScope&amp;</code>, <code>ServiceProvider&amp;</code>, <code>std::shared_ptr&lt;T&gt;</code>, <code>T&amp;</code> (pinned in stack-local <code>std::vector&lt;std::shared_ptr&lt;void&gt;&gt; di_pins</code> so <code>Transient</code> refs live for the entire handler), or controller instances (<code>&amp;Ctrl::method</code> resolved via <code>ctx.resolve_ptr&lt;Ctrl&gt;()</code>).</li>
+        <li><strong>Zero-Copy Middleware Views:</strong> <code>HttpContext</code> stores raw pointers <code>(global_handlers_, route_handlers_)</code> and indexes virtually across <code>[0 .. g_sz + r_sz)</code> without allocating or concatenating middleware vectors per request.</li>
+      </ul>
+    </section>
+
+    <section id="context">
+      <h2>4. Complete <code>HttpContext</code> Reference</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Category</th><th>Methods &amp; Behavior</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Request</strong></td>
+              <td><code>request()</code>, <code>method()</code>, <code>path()</code>, <code>raw_query()</code>, <code>body()</code>, <code>remote_addr()</code>, <code>header(name)</code>, <code>header_or(name, fallback)</code></td>
+            </tr>
+            <tr>
+              <td><strong>Path &amp; Query Params</strong></td>
+              <td><code>param(k)</code>, <code>param_or(k, fb)</code>, <code>param_as&lt;T&gt;(k)</code>; <code>query(k)</code>, <code>query_or(k, fb)</code>, <code>query_as&lt;T&gt;(k)</code>. Query map is parsed <strong>lazily</strong> on first read (<code>+</code> &rarr; space, <code>%XX</code> hex decode, last duplicate wins). <code>param_as&lt;bool&gt;</code> / <code>query_as&lt;bool&gt;</code> parse <code>true/1/yes</code> &amp; <code>false/0/no</code>; numbers require exact full-string <code>std::from_chars</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Per-Request KV Store</strong></td>
+              <td><code>set&lt;T&gt;(key, val)</code>, <code>get&lt;T&gt;(key) -&gt; std::optional&lt;T&gt;</code>, <code>has_value(key)</code> backed by <code>std::unordered_map&lt;std::string, std::any&gt;</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>DI &amp; Context</strong></td>
+              <td><code>has_scope()</code>, <code>scope()</code> (throws <code>ScopeRequiredError</code> if null), <code>resolve&lt;T&gt;()</code>, <code>resolve_ptr&lt;T&gt;()</code>, <code>invoke(fn)</code>; <code>go_ctx()</code>, <code>set_go_ctx(ctx)</code>, <code>is_canceled()</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>JSON Binding</strong></td>
+              <td><code>try_bind_json_value()</code> / <code>bind_json_value()</code> (aborts <code>400</code>); <code>try_bind_json&lt;T&gt;()</code> / <code>bind_json&lt;T&gt;()</code> (aborts <code>400</code> on parse/type/missing field, <code>422</code> on <code>.validate()</code> failure).</td>
+            </tr>
+            <tr>
+              <td><strong>Responses</strong></td>
+              <td><code>status(code)</code>, <code>set_header(k, v)</code>, <code>data(code, ct, body)</code>, <code>text(code, s)</code>, <code>json_raw(code, s)</code>, <code>json(code, s|const char*|Json|Dto)</code>, <code>error(code, err_code, msg)</code>, <code>no_content()</code> (<code>204</code>), <code>is_written()</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Onion Chain Control</strong></td>
+              <td><code>next()</code>, <code>abort()</code>, <code>abort_with_text(code, msg)</code>, <code>abort_with_json(...)</code>, <code>abort_with_error(code, err, msg)</code>, <code>is_aborted()</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Cooperative Cancellation-Aware Sleep: <code>sleep_with_context</code></h3>
+      <pre><code class="lang-cpp">// Returns true if full duration elapsed, false immediately if gorun::Context was canceled (e.g. by timeout middleware!)
+if (!goforge::web::sleep_with_context(c.go_ctx(), std::chrono::milliseconds(150))) {
+    return; // Abort work cleanly — timeout middleware returns 504 Gateway Timeout
+}</code></pre>
+    </section>
+
+    <section id="middleware">
+      <h2>5. Built-In Production Middleware (<code>goforge::web::middleware</code>)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Factory</th><th>Parameters &amp; Defaults</th><th>HTTP Status</th><th>Internals</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>recovery(on_error)</code></td>
+              <td><code>on_error = nullptr</code></td>
+              <td><code>500</code></td>
+              <td>Catches <code>std::exception</code> and <code>...</code> around <code>c.next()</code>; invokes optional callback then aborts with JSON <code>{"error":"internal_server_error","message":"..."}</code>.</td>
+            </tr>
+            <tr>
+              <td><code>request_logger(sink)</code></td>
+              <td><code>fn(const RequestLogEntry&amp;)</code></td>
+              <td>passthrough</td>
+              <td>Times <code>c.next()</code> via <code>steady_clock</code> in microseconds; delivers <code>{method, path, remote_addr, status, latency_us}</code>.</td>
+            </tr>
+            <tr>
+              <td><code>timeout(limit)</code></td>
+              <td><code>std::chrono::milliseconds</code></td>
+              <td><code>504</code></td>
+              <td>Wraps <code>c.go_ctx()</code> with <code>gorun::with_timeout(ctx, limit)</code>; restores original context via <code>GORUN_DEFER</code>. If deadline exceeded and <code>!c.is_written()</code>, aborts with <code>504 {"error":"gateway_timeout","message":"request deadline exceeded"}</code>.</td>
+            </tr>
+            <tr>
+              <td><code>rate_limit(max, reject)</code></td>
+              <td><code>reject_immediately = false</code></td>
+              <td><code>429</code> (or park)</td>
+              <td>Backed by shared <code>gorun::Semaphore</code> (min 1 permit). When <code>reject_immediately == true</code>, uses <code>try_acquire()</code> &rarr; <code>429 {"error":"too_many_requests"}</code>. When <code>false</code>, parks green routines cooperatively until a permit opens. Always releases via <code>GORUN_DEFER</code>.</td>
+            </tr>
+            <tr>
+              <td><code>bearer_auth(validator)</code></td>
+              <td><code>fn(string_view) -&gt; optional&lt;string&gt;</code></td>
+              <td><code>401</code></td>
+              <td>Checks <code>Authorization: Bearer &lt;token&gt;</code> (<code>&gt; 7</code> chars). Missing prefix &rarr; <code>401 "missing bearer token"</code>; failed validator &rarr; <code>401 "invalid token"</code>. On success stores subject in <code>c.set("auth_subject", subject)</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

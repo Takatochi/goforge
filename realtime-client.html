@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Forms, SSE Streaming, Native HttpClient &amp; Pulse Push — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>HTTP &amp; Web Layer</span> / <strong>Forms, SSE, HttpClient &amp; Pulse Push</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">web/forms.hpp</span>
+        <span class="badge">http/http_client.hpp</span>
+        <span class="badge">http/http_types.hpp</span>
+        <span class="badge">web/live.hpp</span>
+        <span class="badge badge-green">Native gorun::net &bull; Zero libcurl / Zero Asio</span>
+      </div>
+      <h1>Forms, Multipart Uploads, SSE Streaming, HttpClient &amp; Pulse Push</h1>
+      <p>
+        End-to-end real-time HTTP capabilities built natively on <code>gorun</code> green threads and IOCP/epoll/kqueue sockets:
+        RFC 7578 <code>multipart/form-data</code> file uploads, cooperative chunked &amp; Server-Sent Events (SSE) streaming,
+        a zero-dependency async <code>HttpClient</code>, and sub-millisecond server-pushed DOM updates for <strong>Forge Pulse</strong>.
+      </p>
+    </div>
+
+    <section id="forms-multipart">
+      <h2>1. URL-Encoded Forms &amp; Multipart File Uploads (<code>web/forms.hpp</code>)</h2>
+      <p>
+        Parse classic HTML <code>application/x-www-form-urlencoded</code> payloads and binary-safe RFC 7578
+        <code>multipart/form-data</code> uploads directly from <code>HttpContext</code> (or standalone helpers):
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>API</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>c.form_fields()</code></td><td>Parses <code>application/x-www-form-urlencoded</code> body into <code>std::unordered_map&lt;std::string, std::string&gt;</code> (handles <code>+</code> and <code>%XX</code> decoding).</td></tr>
+            <tr><td><code>c.multipart()</code></td><td>Extracts the <code>boundary=</code> parameter from <code>Content-Type</code> and parses text fields and binary files into <code>goforge::web::MultipartForm</code> (returns <code>std::optional</code>).</td></tr>
+            <tr><td><code>MultipartForm::field(name)</code></td><td>Returns <code>std::optional&lt;std::string&gt;</code> for a text part.</td></tr>
+            <tr><td><code>MultipartForm::file(name)</code></td><td>Returns <code>const UploadedFile*</code> with <code>name</code>, <code>filename</code>, <code>content_type</code>, <code>data</code> (binary-safe, embedded NULs preserved), and <code>size()</code>.</td></tr>
+            <tr><td><code>MultipartForm::files_named(name)</code></td><td>Returns all uploaded files matching a multi-file input field name.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <pre><code class="lang-cpp">app.post("/upload", [](goforge::web::HttpContext&amp; c) {
+    auto form = c.multipart();
+    if (!form) {
+        c.status(400).json(goforge::H{{"error", "Expected multipart/form-data"}});
+        return;
+    }
+    const auto* avatar = form-&gt;file("avatar");
+    c.json(goforge::H{
+        {"title", form-&gt;field("title").value_or("untitled")},
+        {"filename", avatar ? avatar-&gt;filename : ""},
+        {"bytes", avatar ? avatar-&gt;size() : 0}
+    });
+});</code></pre>
+    </section>
+
+    <section id="sse-streaming">
+      <h2>2. Server-Sent Events (SSE) &amp; Cooperative Streaming</h2>
+      <p>
+        Any route can switch into live streaming mode via <code>c.sse(fn)</code> or <code>c.stream(content_type, fn)</code>.
+        <code>HttpServer</code> flushes the response headers immediately and executes your callback cooperatively on the connection&rsquo;s
+        <code>gorun</code> fiber &mdash; never blocking an OS worker thread while waiting on channels or timers.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>API</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>c.sse([](http::StreamWriter&amp; w) { ... })</code></td><td>Sets <code>Content-Type: text/event-stream; charset=utf-8</code>, <code>Cache-Control: no-cache</code>, <code>X-Accel-Buffering: no</code>, and <code>Connection: close</code>.</td></tr>
+            <tr><td><code>c.stream(content_type, fn)</code></td><td>Streams arbitrary binary/text chunks with custom <code>Content-Type</code>.</td></tr>
+            <tr><td><code>w.write_sse(data, event, id)</code></td><td>Formats a spec-compliant SSE frame (splits multi-line payloads into separate <code>data:</code> lines automatically); returns <code>false</code> when the client disconnects.</td></tr>
+            <tr><td><code>w.write_sse_comment("ping")</code></td><td>Emits an SSE heartbeat comment (<code>: ping\n\n</code>) to keep proxies alive.</td></tr>
+            <tr><td><code>resp.capture_stream()</code></td><td>Zero-socket unit-test helper: executes <code>resp.stream_fn</code> into an in-memory buffer so SSE endpoints can be unit-tested without opening a TCP port.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <pre><code class="lang-cpp">app.get("/events", [](goforge::web::HttpContext&amp; c) {
+    c.sse([](goforge::http::StreamWriter&amp; w) {
+        w.write_sse_comment("connected");
+        for (int i = 1; i &lt;= 5; ++i) {
+            if (!w.write_sse("{\"tick\":" + std::to_string(i) + "}", "tick", std::to_string(i))) {
+                break; // Client disconnected
+            }
+            gorun::sleep_for(std::chrono::milliseconds(500));
+        }
+    });
+});</code></pre>
+    </section>
+
+    <section id="http-client">
+      <h2>3. Native <code>gorun::net</code> Async <code>HttpClient</code> (<code>http/http_client.hpp</code>)</h2>
+      <p>
+        Make outbound HTTP/1.1 calls to downstream microservices, payment gateways, or webhooks directly on
+        <code>gorun::net::TcpStream</code> &mdash; zero libcurl, zero Boost.Asio, and zero OS thread blocking.
+        Supports IPv4 literals, <code>localhost</code> fast-path, DNS resolution via <code>getaddrinfo</code>,
+        <code>Content-Length</code>, <code>Transfer-Encoding: chunked</code>, and EOF-delimited streams.
+      </p>
+      <pre><code class="lang-cpp">goforge::http::HttpClient client;
+
+auto res = client.get("http://127.0.0.1:8080/api/health");
+if (res.ok()) {
+    auto body = res.json();
+}
+
+auto created = client.post_json(
+    "http://localhost:8080/api/orders",
+    goforge::H{{"sku", "PRO-01"}, {"qty", 2}},
+    {{"Authorization", "Bearer " + token}}
+);</code></pre>
+      <div class="callout callout-info">
+        <strong>Cooperative Concurrency:</strong> Spawn 50 parallel outbound requests with <code>gorun::go(...)</code> and collect
+        results over a <code>gorun::Channel</code> &mdash; every socket read/write suspends only its 8 KB green thread on the native IOCP/epoll/kqueue NetPoller.
+      </div>
+    </section>
+
+    <section id="pulse-sse-push">
+      <h2>4. Forge Pulse Real-Time SSE Push (Zero Polling)</h2>
+      <p>
+        In addition to action round-trips and <code>gf-poll</code> intervals, any <strong>Forge Pulse</strong> component can opt into
+        instant server-driven DOM push by calling <code>enable_sse_push()</code> in its constructor or <code>mount()</code>.
+      </p>
+      <ul>
+        <li><code>LiveEngine::mount_runtime()</code> automatically exposes <code>GET /__goforge/live/stream?sid=&lt;id&gt;</code>.</li>
+        <li>The browser runtime (<code>/__goforge/live.js</code>) detects <code>gf-stream="true"</code> and opens a native <code>EventSource</code> with automatic reconnect.</li>
+        <li>From any background fiber, <code>EventBus</code> subscriber, or webhook handler, call <code>app.pulse_engine().push_update(sid, toast)</code> or <code>app.pulse_engine().broadcast_update(toast)</code> to re-render and morph connected browsers in &lt;1 ms.</li>
+      </ul>
+      <pre><code class="lang-cpp">class LiveTicker : public goforge::pulse::Component {
+public:
+    LiveTicker() { enable_sse_push(); }
+    void render(goforge::pulse::HtmlBuilder&amp; h) override {
+        h.el("div").cls("ticker").text("BTC/USD: $" + std::to_string(price_));
+    }
+    static inline int price_ = 95000;
+};
+
+app.pulse&lt;LiveTicker&gt;("/ticker");
+
+// Push instant DOM update from any EventBus subscriber or Scheduler job:
+app.events().subscribe_topic("market.tick", [&amp;app](const goforge::Json&amp; ev) {
+    LiveTicker::price_ = ev.value("price", 95000);
+    app.pulse_engine().broadcast_update("Price updated!");
+});</code></pre>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./livewire.html">Forge Pulse Guide</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Forge Templates Engine (blade.hpp) — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Server-Rendered &amp; Reactive UI</span> / <strong>08. Forge Templates Engine</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/web/blade.hpp</span>
+        <span class="badge badge-green">namespace goforge::blade</span>
+        <span class="badge badge-purple">22 Blade Directives + AST Cache</span>
+        <span class="badge badge-amber">Live .blade.html Hot-Reload</span>
+      </div>
+      <h1>08. Forge Templates Engine (<code>goforge::blade</code>)</h1>
+      <p>
+        A native C++20 AST-compiling template engine modeled directly after Forge Templates: automatic XSS HTML escaping,
+        multi-file template inheritance (<code>@extends</code>/<code>@section</code>/<code>@yield</code>), reusable partials (<code>@include</code>),
+        rich expression evaluation directly over <code>goforge::Json</code>, dot-notation view resolution, and live filesystem hot-reload.
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#engine-api">1. BladeEngine API, Path Resolution &amp; Hot-Reload</a></li>
+        <li><a href="#echo-lexer">2. Echoes, Comments, Escaping &amp; Email Safety</a></li>
+        <li><a href="#directives">3. All 22 Directives &amp; loop Metadata</a></li>
+        <li><a href="#expressions">4. Expression Precedence, Truthiness &amp; Dot-Paths</a></li>
+        <li><a href="#layouts">5. Multi-File Layouts &amp; Partials Example</a></li>
+        <li><a href="#internals">6. Caching, Concurrency &amp; Recursion Limits</a></li>
+      </ul>
+    </div>
+
+    <section id="engine-api">
+      <h2>1. <code>BladeEngine</code> API &amp; Dot-Notation Path Resolution</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Method / Type</th><th>Behavior &amp; Defaults</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>BladeEngine(std::filesystem::path views_dir = {}, bool hot_reload = false)</code></td>
+              <td>Constructs an engine pointing to an optional views folder. Default <code>hot_reload = false</code> (compiles each file AST once and caches permanently).</td>
+            </tr>
+            <tr>
+              <td><code>set_views_dir(path dir, bool hot_reload = false)</code></td>
+              <td>Configures or switches the views root directory and hot-reload flag at runtime.</td>
+            </tr>
+            <tr>
+              <td><code>add_template(std::string name, std::string_view source)</code></td>
+              <td>Compiles AST off-lock and stores in memory (ideal for tests, Playground, or single-binary deploys). In-memory entries never touch the filesystem.</td>
+            </tr>
+            <tr>
+              <td><code>render(const std::string&amp; name, const Json&amp; data = Json::object()) const</code></td>
+              <td>Resolves <code>name</code> (memory cache &rarr; disk), evaluates inheritance/includes, and returns rendered HTML (output pre-reserves <code>2048</code> bytes).</td>
+            </tr>
+            <tr>
+              <td><code>render_string(std::string_view src, const Json&amp; data = Json::object()) const</code></td>
+              <td>Compiles and renders an ad-hoc Blade template string directly.</td>
+            </tr>
+            <tr>
+              <td><code>escape_html(std::string_view input) -&gt; std::string</code></td>
+              <td>Escapes <code>&amp;</code> (&rarr; <code>&amp;amp;</code>), <code>&lt;</code> (&rarr; <code>&amp;lt;</code>), <code>&gt;</code> (&rarr; <code>&amp;gt;</code>), <code>"</code> (&rarr; <code>&amp;quot;</code>), <code>'</code> (&rarr; <code>&amp;#39;</code>).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Dot-Notation View Mapping</h3>
+      <p>Dots inside template names automatically convert to directory separators, and <code>.blade.html</code> is appended automatically unless the name already ends in <code>.blade.html</code> or <code>.html</code>:</p>
+      <ul>
+        <li><code>"dashboard"</code> &rarr; <code>&lt;views_dir&gt;/dashboard.blade.html</code></li>
+        <li><code>"layouts.app"</code> &rarr; <code>&lt;views_dir&gt;/layouts/app.blade.html</code></li>
+        <li><code>"partials.header"</code> &rarr; <code>&lt;views_dir&gt;/partials/header.blade.html</code></li>
+      </ul>
+    </section>
+
+    <section id="echo-lexer">
+      <h2>2. Echoes, Comments, Literal Escapes &amp; Lexer Rules</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Syntax</th><th>Behavior</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>{{ expr }}</code></td><td>Auto XSS-escaped echo (<code>escape_html(json_to_text(...))</code>). Throws <code>BladeError</code> if unclosed.</td></tr>
+            <tr><td><code>{!! expr !!}</code></td><td>Raw unescaped HTML echo (use only for trusted HTML). Throws <code>BladeError</code> if unclosed.</td></tr>
+            <tr><td><code>{{-- comment --}}</code></td><td>Completely stripped during lexing (never reaches HTML output).</td></tr>
+            <tr><td><code>@@if</code>, <code>@{{ expr }}</code></td><td>Escaped literal markers: <code>@@</code> emits literal <code>@</code>; <code>@{</code> emits literal <code>{</code> (useful when embedding Alpine.js / Vue syntax).</td></tr>
+            <tr><td><strong>Email &amp; Inline Attribute Safety</strong></td><td><code>@ident</code> is treated as plain text if preceded by an identifier character (<code>alnum</code>/<code>_</code>/<code>.</code>) <em>and</em> immediately followed by <code>.</code> or <code>-</code> (so <code>support@empty.com</code> stays untouched), while inline directives like <code>class="btn @if(ok)active@endif"</code> parse cleanly! Unknown <code>@names</code> pass through literally.</td></tr>
+            <tr><td><strong>Clean Whitespace</strong></td><td>Block directives strip a single trailing <code>\r?\n</code> so templates stay readable without blank HTML lines; inline directives (<code>@selected</code>, <code>@checked</code>, <code>@disabled</code>, <code>@yield</code>, <code>@include</code>) preserve surrounding whitespace.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="directives">
+      <h2>3. All 22 Recognized Blade Directives</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Category</th><th>Directives</th><th>Exact Semantics</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Conditionals</strong></td>
+              <td><code>@if(e)</code>, <code>@elseif(e)</code>, <code>@else</code>, <code>@endif</code></td>
+              <td>Multi-branch conditional evaluated via <code>json_truthy(e)</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Negated &amp; Existence</strong></td>
+              <td><code>@unless(e) ... @endunless</code><br/><code>@isset(e) ... @endisset</code><br/><code>@empty(e) ... @endempty</code></td>
+              <td><code>@unless</code> renders when <code>!truthy</code>; <code>@isset</code> when <code>!is_null()</code>; <code>@empty(e)</code> when <code>!truthy</code> (distinct from argless <code>@empty</code> inside loops).</td>
+            </tr>
+            <tr>
+              <td><strong>Loops</strong></td>
+              <td><code>@foreach(c as v) ... @endforeach</code><br/><code>@foreach(c as k =&gt; v) ... @endforeach</code><br/><code>@forelse(c as v) ... @empty ... @endforelse</code></td>
+              <td>Optional leading <code>$</code> stripped on variable names. Iterates JSON arrays (<code>k</code> = 0-based <code>int64_t</code>) and JSON objects (<code>k</code> = string key). Injects <code>loop</code> object with: <code>loop.index</code> (0-based), <code>loop.iteration</code> (1-based), <code>loop.first</code> (bool), <code>loop.last</code> (bool), <code>loop.count</code> (total).</td>
+            </tr>
+            <tr>
+              <td><strong>HTML Attributes</strong></td>
+              <td><code>@selected(e)</code>, <code>@checked(e)</code>, <code>@disabled(e)</code></td>
+              <td>Emits <code>selected</code>, <code>checked</code>, or <code>disabled</code> when <code>e</code> is truthy.</td>
+            </tr>
+            <tr>
+              <td><strong>Layouts &amp; Partials</strong></td>
+              <td><code>@extends('layouts.app')</code><br/><code>@section('name') ... @endsection</code><br/><code>@section('title', expr)</code><br/><code>@yield('name', 'default')</code><br/><code>@include('partials.nav')</code></td>
+              <td><code>@extends</code> evaluates the child AST first to capture all sections, then renders the parent layout. Inline <code>@section('title', expr)</code> evaluates <code>expr</code> via <code>json_to_text</code>. <code>@yield</code> outputs captured section raw or falls back to default. <code>@include</code> shares scope &amp; sections.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="expressions">
+      <h2>4. Expression Engine: Operator Precedence, Truthiness &amp; Paths</h2>
+      <p>From lowest to highest precedence:</p>
+      <ol>
+        <li><code>??</code> &mdash; Coalesce (falls back to RHS if LHS is JSON <code>null</code> <strong>or empty string <code>""</code></strong>).</li>
+        <li><code>||</code> &mdash; Logical OR on <code>json_truthy</code>.</li>
+        <li><code>&amp;&amp;</code> &mdash; Logical AND on <code>json_truthy</code>.</li>
+        <li><code>==</code>, <code>!=</code> &mdash; Numeric <code>double</code> equality if both are numbers, else JSON structural equality.</li>
+        <li><code>&lt;=</code>, <code>&gt;=</code>, <code>&lt;</code>, <code>&gt;</code> &mdash; Numeric comparison (numbers &rarr; <code>double</code>, bool &rarr; <code>1/0</code>, numeric strings &rarr; <code>stod</code>).</li>
+        <li><code>!</code> &mdash; Unary logical NOT.</li>
+        <li><strong>Primaries:</strong> <code>(expr)</code>, <code>'...'</code> / <code>"..."</code> strings with <code>\</code> escapes, signed integers/floats, <code>true</code>/<code>false</code>/<code>null</code>, and dot-paths with optional leading <code>$</code> (e.g. <code>$user.roles.0.name</code> &mdash; searches loop locals innermost &rarr; outermost then root JSON; missing keys resolve to <code>null</code> without throwing).</li>
+      </ol>
+      <p><strong>Truthiness (<code>json_truthy</code>):</strong> <code>null</code> &rarr; false; <code>bool</code> &rarr; value; numbers &rarr; <code>!= 0</code>; strings/arrays/objects &rarr; <code>!empty()</code>.</p>
+    </section>
+
+    <section id="layouts">
+      <h2>5. Multi-File Layouts &amp; Partials Example</h2>
+      <pre><code>&lt;!-- views/layouts/app.blade.html --&gt;
+&lt;!DOCTYPE html&gt;
+&lt;html&gt;
+&lt;head&gt;&lt;title&gt;@yield('title', 'goforge App')&lt;/title&gt;&lt;/head&gt;
+&lt;body&gt;
+  @include('partials.nav')
+  &lt;main&gt;@yield('content')&lt;/main&gt;
+&lt;/body&gt;
+&lt;/html&gt;
+
+&lt;!-- views/orders.blade.html --&gt;
+@extends('layouts.app')
+@section('title', 'Orders')
+@section('content')
+  &lt;h1&gt;Hello, {{ $user.name ?? 'Guest' }}&lt;/h1&gt;
+  @forelse(orders as ord)
+    &lt;div class="row @if(loop.first)active@endif"&gt;
+      #{{ loop.iteration }}/{{ loop.count }} &mdash; {{ ord.amount }}
+    &lt;/div&gt;
+  @empty
+    &lt;p&gt;No orders yet. Contact support@empty.com&lt;/p&gt;
+  @endforelse
+@endsection</code></pre>
+    </section>
+
+    <section id="internals">
+      <h2>6. AST Caching, Hot-Reload &amp; Safety Limits</h2>
+      <div class="grid-3">
+        <div class="metric-tile">
+          <div class="m-lbl">Cached AST Render</div>
+          <div class="m-val">~15 &ndash; 60 &mu;s</div>
+          <div class="m-sub">Zero disk I/O when <code>hot_reload = false</code></div>
+        </div>
+        <div class="metric-tile">
+          <div class="m-lbl">Hot-Reload Check</div>
+          <div class="m-val">1 stat() call</div>
+          <div class="m-sub">Recompiles only if <code>last_write_time</code> changed</div>
+        </div>
+        <div class="metric-tile">
+          <div class="m-lbl">Max Include Depth</div>
+          <div class="m-val">16 levels</div>
+          <div class="m-sub">Throws <code>BladeError</code> on cyclic <code>@include</code>/<code>@extends</code></div>
+        </div>
+      </div>
+      <p>The AST cache is protected by cooperative <code>gorun::Mutex</code> so concurrent renders never stall OS worker threads. Pair with <code>BladeComponent</code> on the next page to add zero-JS Livewire interactivity on top of your <code>.blade.html</code> templates.</p>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Security, Auth &amp; Hardening — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Security, Testing &amp; Ops</span> / <strong>10. Security, Auth &amp; Hardening</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">RFC 9112 Anti-Smuggling</span>
+        <span class="badge badge-green">Parameterized SQL AST</span>
+        <span class="badge badge-purple">Auto XSS Escaping</span>
+        <span class="badge badge-red">Bearer / JWT / HMAC / Redacted&lt;T&gt;</span>
+      </div>
+      <h1>10. Security, Authentication &amp; Production Hardening</h1>
+      <p>
+        Defense-in-depth across every layer of <code>goforge</code>: protocol-level HTTP/1.1 smuggling defenses,
+        purpose-isolated Bearer/JWT middleware, constant-time HMAC verification, zero-SQL-injection AST compilation,
+        automatic Blade/Livewire XSS escaping, secret redaction, and DoS rate/timeout caps.
+      </p>
+    </div>
+
+    <section id="protocol-hardening">
+      <h2>1. Built-In HTTP/1.1 Protocol Hardening</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Threat Vector</th><th>Built-In Defense in <code>goforge</code></th><th>HTTP Status</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>CL.CL / CL.TE Request Smuggling</strong></td><td>Rejects duplicate <code>Content-Length</code> headers and any <code>Transfer-Encoding</code> header (RFC 9112 &sect;6.3) and closes the connection.</td><td><code>400</code> + <code>Connection: close</code></td></tr>
+            <tr><td><strong>Header Injection / Obs-Fold</strong></td><td>Rejects whitespace (<code>' '</code>, <code>'\t'</code>, <code>'\r'</code>, <code>'\n'</code>) inside header field names (RFC 9112 &sect;5.1).</td><td><code>400</code> + <code>Connection: close</code></td></tr>
+            <tr><td><strong>Header Bomb / Memory Exhaustion</strong></td><td>Hard cap <code>max_header_bytes</code> (default <code>16 KiB</code>) checked before waiting for <code>\r\n\r\n</code>.</td><td><code>431</code></td></tr>
+            <tr><td><strong>Payload Bomb</strong></td><td>Hard cap <code>max_body_bytes</code> (default <code>4 MiB</code>) checked on <code>Content-Length</code> before allocation.</td><td><code>413</code></td></tr>
+            <tr><td><strong>Slowloris / Idle Socket Exhaustion</strong></td><td>Per-socket <code>read_timeout</code> (<code>15s</code>), <code>write_timeout</code> (<code>15s</code>), and <code>max_connections</code> semaphore (<code>10000</code>).</td><td>Socket drop / close</td></tr>
+            <tr><td><strong>Integer Overflow Pagination DoS</strong></td><td>Overflow-safe ceiling division and pre-multiply bounds checks in <code>QuerySeq::paginate()</code> and <code>DbSet::paginate()</code>.</td><td><code>200</code> empty <code>items</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="auth">
+      <h2>2. Bearer Authentication &amp; Purpose-Isolated JWTs</h2>
+      <p>Mount <code>goforge::web::middleware::bearer_auth(validator)</code> on protected route groups. Always bind every JWT to a <code>purpose</code> claim (e.g., <code>merchant_api</code> vs <code>operator_admin</code> vs <code>password_reset</code>) so a token issued for one flow can never authorize another:</p>
+      <pre><code class="lang-cpp">auto admin_api = router.group("/api/v1/admin");
+admin_api.use(goforge::web::middleware::bearer_auth([&amp;jwt](std::string_view token) -&gt; std::optional&lt;std::string&gt; {
+    auto claims = jwt.verify(token, /*expected_purpose=*/"operator_admin");
+    if (!claims || claims-&gt;role != "admin") return std::nullopt;
+    return claims-&gt;sub; // Stored automatically in c.get&lt;std::string&gt;("auth_subject")!
+}));
+
+admin_api.get("/audit", [](goforge::web::HttpContext&amp; c) {
+    auto actor = c.get&lt;std::string&gt;("auth_subject").value_or("unknown");
+    c.json(200, goforge::H{{"actor", actor}});
+});</code></pre>
+    </section>
+
+    <section id="injection">
+      <h2>3. SQL Injection &amp; XSS Immunity</h2>
+      <div class="grid-2">
+        <div class="card card-green">
+          <h4>Zero SQL Injection (<code>goforge::data</code>)</h4>
+          <p><code>SqlCompiler</code> binds every AST literal via typed placeholders (<code>?1</code> / <code>$1</code> / <code>?</code>), quotes and escapes every identifier (<code>"</code>&rarr;<code>""</code> or <code>`</code>&rarr;<code>``</code>), and escapes <code>%</code>, <code>_</code>, <code>\</code> inside <code>LIKE</code> patterns.</p>
+        </div>
+        <div class="card card-accent">
+          <h4>Auto XSS Escaping (<code>blade</code> &amp; <code>live</code>)</h4>
+          <p><code>{{ expr }}</code> in Blade and <code>.text()</code> / <code>.attr()</code> in <code>HtmlBuilder</code> automatically escape <code>&amp; &lt; &gt; " '</code>. Reserve <code>{!! expr !!}</code> and <code>.raw()</code> strictly for server-sanitized trusted HTML.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="redaction">
+      <h2>4. Secret Redaction &amp; Fail-Fast Config Validation</h2>
+      <p>Wrap API keys, JWT secrets, and card/instrument tokens in a non-printable <code>Redacted&lt;T&gt;</code> strong type so they can never accidentally leak into <code>StructuredLogger</code> or JSON responses:</p>
+      <pre><code class="lang-cpp">template &lt;typename Tag&gt;
+class Redacted {
+    std::string secret_;
+public:
+    explicit Redacted(std::string s) : secret_(std::move(s)) {}
+    const std::string&amp; expose_secret() const noexcept { return secret_; }
+    std::string_view log_string() const noexcept { return "[REDACTED]"; }
+};
+template &lt;typename Tag&gt;
+void to_json(goforge::Json&amp; j, const Redacted&lt;Tag&gt;&amp;) { j = "[REDACTED]"; }
+
+// Fail-fast on startup in production:
+void SecuritySection::validate(std::string_view env) const {
+    if (env == "production" &amp;&amp; jwt_secret.expose_secret().size() &lt; 32) {
+        throw std::invalid_argument("Production JWT secret must be &gt;= 32 bytes");
+    }
+}</code></pre>
+    </section>
+
+    <section id="checklist">
+      <h2>5. Production Security Checklist</h2>
+      <ul>
+        <li>Always mount <code>recovery()</code> globally so uncaught exceptions never leak stack traces or crash the process.</li>
+        <li>Mount <code>timeout(5000ms)</code> + <code>rate_limit(max_concurrent, true)</code> on public unauthenticated endpoints (login, webhooks, checkout) to cap tail latency and block floods with <code>429</code>/<code>504</code>.</li>
+        <li>Verify inbound webhook signatures with constant-time byte comparison (<code>diff |= a[i] ^ b[i]</code>) over the raw <code>c.body()</code> before parsing JSON.</li>
+        <li>Place <code>goforge</code> behind TLS termination (Nginx / Envoy / Cloudflare) in production and bind internal metrics/healthz to private ports or VPC CIDRs.</li>
+        <li>Disable Blade <code>hot_reload</code> in production (<code>hot_reload = (env == "development")</code>).</li>
+      </ul>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./testing.html">Testing Guide</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

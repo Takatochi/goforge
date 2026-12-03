@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Architecture &amp; Request Lifecycle — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Prologue &amp; Getting Started</span> / <strong>Architecture &amp; Lifecycle</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">Request Lifecycle</span>
+        <span class="badge badge-green">Clean Architecture (5/5 SOLID)</span>
+        <span class="badge badge-purple">Modular Fx Wiring</span>
+        <span class="badge badge-amber">1 Connection = 1 Green Routine</span>
+      </div>
+      <h1>Application Architecture &amp; Request Lifecycle</h1>
+      <p>
+        Understand exactly how a TCP byte enters <code>goforge</code> and leaves as an HTTP response, how to structure
+        enterprise services using Clean Architecture and Forge Wire DI modules, and how to uphold all five SOLID principles in C++20.
+      </p>
+    </div>
+
+    <section id="request-lifecycle">
+      <h2>1. End-to-End Request Lifecycle</h2>
+      <p>Every HTTP request follows a deterministic 10-stage pipeline with zero hidden threads and zero callback pyramids:</p>
+      <pre><code>[TCP Client]
+   │  1. Native gorun::net TcpListener::accept() (IOCP / epoll / kqueue)
+   ▼
+[Connection Semaphore] ── full? ──&gt; Drop socket immediately (O(1))
+   │  2. Spawn 1 lightweight green routine: gorun::go(connection_stack_size, ...)
+   ▼
+[HTTP/1.1 Parser] ── invalid / smuggling / &gt;16KiB / &gt;4MiB ──&gt; 400 / 413 / 431 + close
+   │  3. Parse method, path, raw_query, HeaderMap, body
+   ▼
+[Router::dispatch()]
+   │  4. O(S) Segment Trie match (static -&gt; :param -&gt; *wildcard) or 405+Allow / 404
+   │  5. Create stack-local ServiceScope (per-request DI scope)
+   ▼
+[Global Middleware] ── Metrics -&gt; Recovery -&gt; AccessLog -&gt; Timeout / RateLimit
+   ▼
+[Group Middleware]  ── BearerAuth / TenantScope / RoleGuard
+   ▼
+[Two-Phase Adapter]
+   │  6. Phase 1: Extract Body&lt;T&gt; / Path / Query / Header (short-circuit 400/422 on error)
+   │  7. Phase 2: Resolve DI services + pin Transient shared_ptrs + invoke controller/handler
+   ▼
+[Business Logic]    ── Sync C drivers offload via BlockingPool::run(); SQLite WAL; Blade/Livewire
+   ▼
+[Response Writer]   ── write_handler_result -&gt; HttpResponse::serialize(keep_alive) -&gt; write_all()
+   ▼
+[Deterministic RAII] ── ServiceScope destroyed (all Scoped objects freed!) -&gt; next Keep-Alive turn</code></pre>
+    </section>
+
+    <section id="clean-arch">
+      <h2>2. Enterprise Clean Architecture Blueprint</h2>
+      <p>For production services (like payment gateways, billing engines, and multi-tenant SaaS backends), organize your codebase into strict inward-pointing layers:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Directory</th><th>Responsibility</th><th>Allowed Dependencies</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>pkg/</code></td><td>Reusable domain-agnostic primitives: <code>StrongType&lt;T, Tag&gt;</code>, <code>Redacted&lt;T&gt;</code>, <code>AppError</code>, JWT/HMAC crypto, graceful coordinator.</td><td>STL + <code>goforge</code> only</td></tr>
+            <tr><td><code>internal/config/</code></td><td>Segregated config structs (<code>AppSection</code>, <code>HttpSection</code>, <code>SecuritySection</code>, <code>StorageSection</code>) + fail-fast <code>validate()</code>.</td><td><code>pkg/</code></td></tr>
+            <tr><td><code>internal/entities/</code></td><td>Split into <code>types/</code> (strong types), <code>models/</code> (<code>GOFORGE_MODEL_TABLE</code>), <code>dto/</code> (<code>GOFORGE_JSON_DTO*</code>), and <code>repositories/</code> (pure virtual interfaces).</td><td><code>pkg/</code></td></tr>
+            <tr><td><code>internal/infrastructure/</code></td><td>Concrete adapters: SQLite/Postgres repos + migrations, in-memory/NATS message bus, external HTTP proxy adapters.</td><td><code>entities/</code>, <code>config/</code>, <code>goforge::data</code></td></tr>
+            <tr><td><code>internal/services/</code></td><td>Domain services &amp; stateless engines (Auth, Idempotency, Double-Entry Ledger, Circuit Breaker Router).</td><td><code>entities/</code>, <code>config/</code>, <code>pkg/</code></td></tr>
+            <tr><td><code>internal/usecases/</code></td><td>Application orchestration (<code>IPaymentUseCase</code>, <code>ICheckoutUseCase</code>) coordinating repos, services, and events.</td><td><code>entities/</code>, <code>services/</code> interfaces</td></tr>
+            <tr><td><code>internal/controllers/</code></td><td>Thin transport adapters: <code>http/</code> (REST + Swagger) and <code>live/</code> (<code>BladeComponent</code> pages + <code>views/*.blade.html</code>).</td><td><code>usecases/</code> interfaces, <code>goforge::web</code></td></tr>
+            <tr><td><code>internal/app/</code></td><td>Composition root (<code>app.hpp</code>): wires all modular DI modules and registers <code>Lifecycle</code> hooks in strict boot order.</td><td>All layers (composition root only)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="modular-di">
+      <h2>3. Modular DI Composition Pattern</h2>
+      <p>Split your composition root into small, focused <code>configure_*_module(goforge::AppBuilder&amp;)</code> functions so tests can swap any module cleanly:</p>
+      <pre><code class="lang-cpp">inline void configure_storage_module(goforge::AppBuilder&amp; b) {
+    b.provide_as&lt;goforge::data::IDbDriver&gt;([](const StorageSection&amp; st) -&gt; std::shared_ptr&lt;goforge::data::IDbDriver&gt; {
+        return goforge::data::SqliteDriver::open(st.sqlite_path);
+    });
+    // One concrete store exposed through narrow ISP repository interfaces:
+    b.provide_singleton&lt;SqliteOrderStore, std::shared_ptr&lt;goforge::data::IDbDriver&gt;, goforge::BlockingPool&amp;&gt;();
+    b.provide_as&lt;IOrderWriteRepo&gt;([](std::shared_ptr&lt;SqliteOrderStore&gt; s) -&gt; std::shared_ptr&lt;IOrderWriteRepo&gt; { return s; });
+    b.provide_as&lt;IOrderReadRepo&gt; ([](std::shared_ptr&lt;SqliteOrderStore&gt; s) -&gt; std::shared_ptr&lt;IOrderReadRepo&gt;  { return s; });
+
+    b.invoke([](std::shared_ptr&lt;goforge::data::IDbDriver&gt; drv, goforge::BlockingPool&amp; pool, goforge::Lifecycle&amp; lc) {
+        lc.append({
+            .name = "sqlite-migrations",
+            .on_start = [drv, &amp;pool](gorun::Context) {
+                goforge::data::DbContext db(drv, pool);
+                db.migrate(all_migrations());
+            }
+        });
+    });
+}
+
+// Register HTTP listener LAST so TCP port opens ONLY after migrations, bus, and seeders succeed!
+inline std::unique_ptr&lt;goforge::App&gt; build_app(const Config&amp; cfg) {
+    goforge::AppBuilder b;
+    configure_config_module(b, cfg);
+    configure_observability_module(b);
+    configure_storage_module(b);
+    configure_services_and_usecases_module(b);
+    configure_http_module(b); // Always last -&gt; FIFO start, LIFO stop (HTTP drains first!)
+    return b.build();
+}</code></pre>
+    </section>
+
+    <section id="solid">
+      <h2>4. Enforcing 5/5 SOLID Principles with <code>goforge</code></h2>
+      <div class="grid-2">
+        <div class="card card-accent">
+          <h4>S &mdash; Single Responsibility</h4>
+          <p>Split HTTP controllers, Livewire <code>BladeComponent</code> UI, usecases, domain services, and SQLite repositories into dedicated headers. HTML lives in <code>views/*.blade.html</code>, never mixed into SQL.</p>
+        </div>
+        <div class="card card-green">
+          <h4>O &mdash; Open / Closed</h4>
+          <p>Register pluggable factories (<code>IOperatorAdapterFactory</code>, <code>IRoutingStrategy</code>) in DI so new providers/strategies attach via <code>AppBuilder</code> customizers without editing existing usecases.</p>
+        </div>
+        <div class="card card-purple">
+          <h4>L &mdash; Liskov Substitution</h4>
+          <p>Every concrete repository, bus, or driver honors its base contract (e.g., <code>SqliteDriver</code> and <code>RecordingDbDriver</code> are drop-in substitutes for <code>IDbDriver</code>).</p>
+        </div>
+        <div class="card card-amber">
+          <h4>I &amp; D &mdash; Interface Segregation &amp; Inversion</h4>
+          <p>Inject narrow config sections (<code>const SecuritySection&amp;</code> instead of a god <code>Config&amp;</code>), narrow repo interfaces (<code>IEventPublisher</code> vs <code>IEventSubscriber</code>), and bind them with <code>provide_as&lt;Iface&gt;()</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="boot-order">
+      <h2>5. Golden Rule of Startup &amp; Shutdown Ordering</h2>
+      <div class="callout info">
+        <div class="callout-title">Always Register the HTTP Listener Hook Last</div>
+        Because <code>Lifecycle</code> executes <code>on_start</code> in <strong>FIFO</strong> order and <code>on_stop</code> in <strong>LIFO</strong> order:
+        <ul>
+          <li><strong>Startup:</strong> <code>migrations</code> &rarr; <code>message-bus</code> &rarr; <code>seeders</code> &rarr; <code>http-listener</code> (clients never hit an unmigrated DB).</li>
+          <li><strong>Shutdown:</strong> <code>http-listener</code> stops &amp; drains in-flight requests FIRST &rarr; <code>message-bus</code> flushes &rarr; <code>BlockingPool</code> drains &amp; closes SQLite cleanly.</li>
+        </ul>
+      </div>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./templates.html">Starter Templates</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

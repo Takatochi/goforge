@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Forge Query AST (query.hpp) — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Query &amp; Database ORM</span> / <strong>06. Forge Query AST</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/query.hpp</span>
+        <span class="badge badge-green">namespace goforge::query</span>
+        <span class="badge badge-purple">Compile-Time Expression Trees (AST)</span>
+        <span class="badge badge-amber">Up to 24 Reflected Columns</span>
+      </div>
+      <h1>06. Forge Compile-Time Query AST &amp; Compile-Time Expression AST</h1>
+      <p>
+        Write C#/fluent compile-time queries without verbose C++ lambdas. Every <code>col(&amp;User::age) &gt;= 18</code> expression builds a strongly-typed
+        compile-time Expression Tree (AST) that evaluates in-memory at zero virtual-dispatch overhead <em>and</em> compiles directly to parameterized SQL
+        in <code>goforge::data</code> (SQLite, PostgreSQL, MySQL).
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#reflection">1. Model Reflection Macros (GOFORGE_MODEL_TABLE)</a></li>
+        <li><a href="#ast">2. Expression Tree AST Nodes &amp; Operators</a></li>
+        <li><a href="#identity">3. Identity Placeholder (it) &amp; GF_FN Shorthands</a></li>
+        <li><a href="#sequence">4. Complete QuerySeq&lt;T&gt; &amp; OrderedQuerySeq API</a></li>
+        <li><a href="#pagination">5. Overflow-Safe Pagination Math &amp; Page&lt;T&gt; JSON</a></li>
+      </ul>
+    </div>
+
+    <section id="reflection">
+      <h2>1. Compile-Time Model Reflection (<code>GOFORGE_MODEL_TABLE</code>)</h2>
+      <p>
+        Registering a struct with <code>GOFORGE_MODEL_TABLE(Type, "table_name", field1, field2, ...)</code> (or <code>GOFORGE_MODEL(Type, ...)</code> using <code>#Type</code> as table name)
+        simultaneously generates:
+      </p>
+      <ul>
+        <li><code>GOFORGE_JSON_DTO_DEFAULT(Type, ...)</code> for JSON serialization and partial deserialization.</li>
+        <li>A specialization of <code>goforge::query::EntityMeta&lt;Type&gt;</code> exposing <code>registered = true</code>, <code>table_name</code>, and <code>constexpr fields()</code> returning a <code>std::tuple</code> of <code>TypedField&lt;Type, MemberT&gt;</code> (supports up to <strong>24 columns</strong>).</li>
+        <li>Compile-time metadata lookups: <code>table_name_of&lt;User&gt;()</code> and <code>column_name_of(&amp;User::email)</code>.</li>
+      </ul>
+      <pre><code class="lang-cpp">struct Product {
+    int id{0};
+    std::string sku;
+    std::string name;
+    double price{0.0};
+    bool in_stock{true};
+    std::optional&lt;std::string&gt; category;
+};
+GOFORGE_MODEL_TABLE(Product, "products", id, sku, name, price, in_stock, category)</code></pre>
+      <div class="callout warn">
+        <div class="callout-title">Namespace Rule for <code>GOFORGE_MODEL_TABLE</code></div>
+        <code>GOFORGE_MODEL_TABLE</code> expands both <code>GOFORGE_JSON_DTO_DEFAULT</code> and <code>namespace goforge::query { template&lt;&gt; struct EntityMeta&lt;Type&gt; ... }</code>, so call it at <strong>global namespace</strong>. For models inside a custom namespace (e.g. <code>namespace svc</code>), place <code>GOFORGE_JSON_DTO_DEFAULT(Order, ...)</code> inside <code>namespace svc</code> and specialize <code>goforge::query::EntityMeta&lt;svc::Order&gt;</code> at global scope (shown in <a href="./templates.html#tpl-4">Template 04</a>).
+      </div>
+    </section>
+
+    <section id="ast">
+      <h2>2. Compile-Time Expression Tree (AST) Nodes &amp; Operators</h2>
+      <p>Every AST node derives from <code>ExprBase</code> (concept <code>IsExpr</code>) and exposes <code>.eval(elem)</code>:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Category</th><th>Expression Syntax</th><th>AST Node</th><th>Optional / Edge Behavior</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Column Ref</strong></td>
+              <td><code>col(&amp;T::f)</code> or <code>field(&amp;T::f, "alias")</code></td>
+              <td><code>ColExpr&lt;Obj, MemberT&gt;</code></td>
+              <td>Auto-resolves SQL column name via <code>column_name_of(ptr)</code> if no custom name given.</td>
+            </tr>
+            <tr>
+              <td><strong>Comparisons</strong></td>
+              <td><code>==</code>, <code>!=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code></td>
+              <td><code>CmpExpr&lt;CmpOp, Lhs, Rhs&gt;</code></td>
+              <td><code>std::nullopt</code> compared to a non-optional evaluates to <code>true</code> only for <code>!=</code>, <code>false</code> for all others.</td>
+            </tr>
+            <tr>
+              <td><strong>Boolean Logic</strong></td>
+              <td><code>&amp;&amp;</code>, <code>||</code>, <code>!</code></td>
+              <td><code>LogicExpr</code>, <code>NotExpr</code></td>
+              <td>In-memory <code>&amp;&amp;</code> and <code>||</code> short-circuit.</td>
+            </tr>
+            <tr>
+              <td><strong>Arithmetic</strong></td>
+              <td><code>+</code>, <code>-</code>, <code>*</code>, <code>/</code></td>
+              <td><code>ArithExpr&lt;ArithOp, Lhs, Rhs&gt;</code></td>
+              <td>Works inside both <code>.where(...)</code> and <code>.select(it * 2)</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Strings</strong></td>
+              <td><code>.contains(s)</code>, <code>.icontains(s)</code>, <code>.starts_with(s)</code>, <code>.ends_with(s)</code></td>
+              <td><code>StrExpr&lt;StrOp, Target&gt;</code></td>
+              <td>Returns <code>false</code> when target <code>std::optional</code> is <code>nullopt</code>. <code>icontains</code> uses ASCII case-insensitive <code>std::search</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Set Membership</strong></td>
+              <td><code>.in({a, b})</code>, <code>.in(vec)</code>, <code>.not_in({a, b})</code></td>
+              <td><code>InExpr&lt;Target, ValT, Neg&gt;</code></td>
+              <td>Empty list &rarr; <code>false</code> (<code>in</code>) or <code>true</code> (<code>not_in</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>Range &amp; Null</strong></td>
+              <td><code>.between(lo, hi)</code>, <code>.is_null()</code>, <code>.is_not_null()</code></td>
+              <td><code>BetweenExpr</code>, <code>NullCheckExpr</code></td>
+              <td><code>between</code> is inclusive (<code>lo &lt;= v &amp;&amp; v &lt;= hi</code>). Non-optional <code>is_null()</code> returns <code>false</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="identity">
+      <h2>3. Identity Placeholder (<code>it</code>) &amp; Concise Lambda Macros</h2>
+      <div class="grid-2">
+        <div class="card card-green">
+          <h4>Primitive Streams via <code>it</code> (Zero Macros)</h4>
+          <pre><code class="lang-cpp">auto vals = from({3, 12, 7, 25, 18})
+    .where(it &gt;= 10 &amp;&amp; it &lt;= 20)
+    .order_by(it)
+    .select(it * 2)
+    .to_vec(); // {24, 36}</code></pre>
+        </div>
+        <div class="card card-accent">
+          <h4>Opt-In Lambda Shorthands</h4>
+          <ul>
+            <li><code>GF_FN(u, expr)</code> &rarr; <code>[&amp;](const auto&amp; u) { return (expr); }</code></li>
+            <li><code>GF_FN2(a, b, expr)</code> &rarr; <code>[&amp;](const auto&amp; a, const auto&amp; b) { return (expr); }</code></li>
+            <li><code>GF_ACT(u, stmt)</code> &rarr; <code>[&amp;](auto&amp; u) { stmt; }</code></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="sequence">
+      <h2>4. Complete <code>QuerySeq&lt;T&gt;</code> &amp; <code>OrderedQuerySeq</code> API</h2>
+      <p>Entry points: <code>from(range)</code> (calls <code>reserve()</code> for <code>sized_range</code>), <code>from({a, b, c})</code>, and <code>from_values(map)</code> (extracts values from <code>std::map</code>/<code>std::unordered_map</code>).</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Category</th><th>Methods</th><th>Complexity &amp; Semantics</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Filter &amp; Project</strong></td>
+              <td><code>where(pred)</code>, <code>select(sel)</code>, <code>select_many(sel)</code></td>
+              <td><code>O(N)</code>; accepts AST expressions, member pointers (<code>&amp;User::email</code>), or lambdas uniformly via <code>detail::eval_fn</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Sorting</strong></td>
+              <td><code>order_by(k)</code>, <code>order_by_desc(k)</code> &rarr; <code>OrderedQuerySeq</code><br/><code>then_by(k)</code>, <code>then_by_desc(k)</code></td>
+              <td><code>O(N log N)</code> via <code>std::stable_sort</code>; tie-breaking comparators compose cleanly across arbitrary sort keys.</td>
+            </tr>
+            <tr>
+              <td><strong>Slicing &amp; Set Ops</strong></td>
+              <td><code>skip(n)</code>, <code>take(n)</code>, <code>slice(off, cnt)</code>, <code>reverse()</code>, <code>concat(other)</code>, <code>distinct()</code>, <code>distinct_by(k)</code></td>
+              <td><code>distinct*</code> preserves first-seen order without requiring <code>std::hash</code> (<code>O(N&sup2;)</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>Grouping &amp; Join</strong></td>
+              <td><code>group_by(k) -&gt; QuerySeq&lt;Group&lt;K, T&gt;&gt;</code><br/><code>join(inner, outer_k, inner_k, combiner)</code></td>
+              <td><code>Group&lt;K, V&gt;</code> provides <code>.key</code>, <code>.items</code>, <code>.count()</code>, <code>.sum(sel)</code>, <code>.avg(sel)</code>. <code>group_by</code> is <code>O(N&middot;G)</code> preserving insertion order; <code>join</code> is nested-loop inner join <code>O(N&middot;M)</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Materialize</strong></td>
+              <td><code>to_vec()</code> (copy or move), <code>to_map(key_sel)</code> (last key wins), <code>paginate(page, size)</code></td>
+              <td><code>QuerySeq</code> is also directly range-for iterable via <code>begin()</code> / <code>end()</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Terminals &amp; Aggregates</strong></td>
+              <td><code>first()</code>, <code>first(pred)</code>, <code>first_or(fb)</code>, <code>last()</code>, <code>single()</code> (throws if &gt;1), <code>count([pred])</code>, <code>empty()</code>, <code>any([pred])</code>, <code>all(pred)</code>, <code>none(pred)</code>, <code>sum([sel])</code>, <code>avg([sel])</code>, <code>min()</code>, <code>max()</code>, <code>min_by(sel)</code>, <code>max_by(sel)</code>, <code>aggregate(init, fn)</code>, <code>for_each(act)</code></td>
+              <td><code>O(N)</code> single-pass evaluation; <code>avg</code>/<code>min</code>/<code>max</code>/<code>first</code>/<code>last</code> return <code>std::optional</code> cleanly on empty sequences.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="pagination">
+      <h2>5. Overflow-Safe Pagination Math &amp; <code>Page&lt;T&gt;</code> JSON</h2>
+      <p>Both <code>QuerySeq::paginate(page, page_size)</code> and <code>DbSet::paginate(page, page_size)</code> guard against <code>size_t</code> overflow when untrusted clients send huge query parameters (e.g. <code>?page=999999999999999</code>):</p>
+      <ul>
+        <li>Clamps <code>page == 0 &rarr; 1</code> and <code>page_size == 0 &rarr; 20</code>.</li>
+        <li>Overflow-safe ceiling division: <code>total_pages = (total == 0) ? 0 : (1 + (total - 1) / page_size)</code>.</li>
+        <li>Range check before multiplication: slices only when <code>total &gt; 0 &amp;&amp; (page - 1) &lt;= (total - 1) / page_size</code>; out-of-range pages safely return empty <code>items</code>.</li>
+        <li><code>nlohmann::adl_serializer&lt;Page&lt;T&gt;&gt;</code> serializes exact keys: <code>items</code>, <code>total</code>, <code>page</code>, <code>page_size</code>, <code>total_pages</code>, <code>has_next</code>, <code>has_prev</code>.</li>
+      </ul>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebApp, Typed Extractors &amp; JSON DTOs — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>HTTP &amp; Web Layer</span> / <strong>05. WebApp, Extractors &amp; JSON DTOs</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/web_app.hpp</span>
+        <span class="badge">include/goforge/web/extractors.hpp</span>
+        <span class="badge">include/goforge/json.hpp</span>
+        <span class="badge badge-green">Zero-Lambda Controllers</span>
+      </div>
+      <h1>05. <code>WebApp</code> Facade, Compile-Time Extractors &amp; Typed JSON DTOs</h1>
+      <p>
+        Write concise, zero-boilerplate C++20 microservices with zero boilerplate: <code>WebApp::create()</code> bundles DI, Router, HTTP Server,
+        Blade, Livewire, and Observability; compile-time <code>Body&lt;T&gt;</code>/<code>Path</code>/<code>Query</code>/<code>Header</code> extractors validate inputs automatically;
+        and <code>GOFORGE_JSON_DTO</code> + <code>ValidatableDto</code> enforce strict <code>400</code>/<code>422</code> contracts.
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#webapp">1. WebApp &amp; WebAppConfig</a></li>
+        <li><a href="#controllers">2. Zero-Lambda Controllers &amp; WebGroup</a></li>
+        <li><a href="#extractors">3. Compile-Time Extractors (Body, Path, Query, Header)</a></li>
+        <li><a href="#returns">4. Smart Return Types &amp; Response Factories</a></li>
+        <li><a href="#json">5. Typed JSON DTOs, std::optional &amp; Validation</a></li>
+      </ul>
+    </div>
+
+    <section id="webapp">
+      <h2>1. <code>WebApp</code> Facade &amp; <code>WebAppConfig</code></h2>
+      <p><code>WebApp</code> uses shared-handle semantics (cheaply copyable/movable via <code>std::shared_ptr&lt;State&gt;</code>) and lazily builds the underlying <code>App</code> + <code>HttpServer</code> on first <code>start()</code>, <code>run()</code>, <code>dispatch()</code>, or <code>app()</code> call.</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th><code>WebAppConfig</code> Field</th><th>Default</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>host</code> / <code>port</code></td><td><code>"127.0.0.1"</code> / <code>8080</code></td><td>HTTP listen address and port (<code>0</code> for ephemeral port; query via <code>bound_port()</code>).</td></tr>
+            <tr><td><code>io_threads</code> / <code>max_connections</code></td><td><code>2</code> / <code>10000</code></td><td>Poller hint and concurrent connection semaphore cap.</td></tr>
+            <tr><td><code>blocking_pool_threads</code></td><td><code>4</code></td><td>Dedicated OS threads for synchronous DB/C driver offloading.</td></tr>
+            <tr><td><code>read_timeout</code> / <code>write_timeout</code></td><td><code>15000 ms</code> / <code>15000 ms</code></td><td>Per-socket read/write deadlines.</td></tr>
+            <tr><td><code>start_timeout</code> / <code>stop_timeout</code></td><td><code>15000 ms</code> / <code>15000 ms</code></td><td>Lifecycle hook start/stop deadlines.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Key <code>WebApp</code> Methods</h3>
+      <ul>
+        <li><strong>Smart DI Registration:</strong> <code>singleton&lt;T1, T2, Deps...&gt;()</code>, <code>scoped&lt;...&gt;()</code>, <code>transient&lt;...&gt;()</code> automatically detect <code>Interface &rarr; Impl</code> when <code>!is_same_v&lt;T1, T2&gt; &amp;&amp; is_base_of_v&lt;T1, T2&gt;</code>; plus <code>instance&lt;Iface, Impl&gt;(ptr)</code>, <code>instance(val)</code>, <code>provide(factory, lifetime)</code>, <code>invoke(fn)</code>.</li>
+        <li><strong>One-Call Production Stack:</strong> <code>use_defaults(bool enable_access_log = true)</code> (idempotent) mounts in exact order: (1) <code>metrics.middleware()</code>, (2) <code>recovery()</code>, (3) <code>logger.access_log_middleware()</code> (if enabled), and (4) <code>/healthz</code>, <code>/readyz</code>, <code>/metrics</code>. Also offers <code>use_recovery()</code>, <code>use_metrics()</code>, <code>use_access_log()</code>, <code>use_timeout(ms)</code>, <code>use_rate_limit(max)</code>.</li>
+        <li><strong>Built-In Singletons Accessible Directly:</strong> <code>router()</code>, <code>blade()</code>, <code>logger()</code>, <code>metrics()</code>, <code>health()</code>, <code>app()</code>.</li>
+        <li><strong>Livewire &amp; Blade Shortcut:</strong> <code>app.live&lt;MyComp, Deps...&gt;("/path", {"param"})</code> lazily mounts <code>/__goforge/live.js</code> + <code>/__goforge/live/action</code> once, registers <code>MyComp</code> as <code>Transient</code>, and binds the route via <code>route_di</code>.</li>
+        <li><strong>Execution &amp; Testing:</strong> <code>run()</code> (calls <code>run_until_signal()</code>), <code>start()</code>, <code>stop()</code>, <code>dispatch(req, go_ctx)</code> (in-memory, works even with <code>GORUN_DISABLE_NET</code>).</li>
+      </ul>
+    </section>
+
+    <section id="controllers">
+      <h2>2. Zero-Lambda Controllers &amp; <code>WebGroup</code></h2>
+      <p>
+        <code>app.controller&lt;UserController, IUserRepo&gt;("/api/v1/users")</code> automatically registers <code>UserController</code> as <code>Lifetime::Scoped</code>
+        (instantiated fresh per HTTP request with DI) and returns a type-checked <code>ControllerGroup&lt;UserController&gt;</code> verifying via <code>static_assert</code> that every member pointer belongs to <code>UserController</code> (or a base class).
+      </p>
+      <pre><code class="lang-cpp">struct UserController {
+    IUserRepo&amp; repo;
+    explicit UserController(IUserRepo&amp; r) : repo(r) {}
+
+    ApiResponse create(Body&lt;CreateUserDto&gt; dto)               { return created(repo.create(*dto)); }
+    std::optional&lt;User&gt; get(Path&lt;"id", int&gt; id) const         { return repo.find(*id); }
+    Result&lt;User&gt; rename(Path&lt;"id", int&gt; id, Body&lt;RenameDto&gt; d, Header&lt;"X-Actor"&gt; actor) {
+        if (!actor) return unauthorized("X-Actor header required");
+        if (auto u = repo.rename(*id, d-&gt;name)) return *u;
+        return not_found("user does not exist");
+    }
+};
+
+auto app = goforge::WebApp::create({.port = 8080})
+    .singleton&lt;IUserRepo, MemoryUserRepo&gt;()
+    .use_defaults();
+
+app.group("/api/v1")
+   .bearer_auth(verify_jwt)
+   .timeout(std::chrono::seconds(5))
+   .controller&lt;UserController, IUserRepo&gt;("/users")
+   .post("", &amp;UserController::create)
+   .get("/:id", &amp;UserController::get)
+   .patch("/:id", &amp;UserController::rename);</code></pre>
+    </section>
+
+    <section id="extractors">
+      <h2>3. Compile-Time HTTP Extractors (Re-Exported in <code>namespace goforge</code>)</h2>
+      <p>Powered by C++20 structural NTTP <code>FixedString&lt;N&gt;</code>, allowing string literals directly inside template angle brackets:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Extractor</th><th>Access Operators</th><th>Failure Status &amp; Error Code</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>Body&lt;T&gt;</code> / <code>JsonBody</code></td>
+              <td><code>*b</code>, <code>b-&gt;field</code>, implicit <code>T&amp;</code> / <code>const T&amp;</code></td>
+              <td><code>400</code> (<code>invalid_json</code> / <code>missing_field</code> / <code>invalid_payload</code>) or <code>422</code> (<code>validation_failed</code> if <code>T::validate()</code> returns message).</td>
+            </tr>
+            <tr>
+              <td><code>Path&lt;"id", int&gt;</code> (default <code>T = std::string</code>)</td>
+              <td><code>*p</code>, <code>p-&gt;</code>, implicit <code>const T&amp;</code></td>
+              <td><code>400</code> (<code>missing_path_param</code> or <code>invalid_path_param</code>). Supports <code>std::string</code>, <code>bool</code>, and all arithmetic types.</td>
+            </tr>
+            <tr>
+              <td><code>Query&lt;"page", int&gt;</code> (default <code>T = std::string</code>)</td>
+              <td><code>has_value()</code>, <code>operator bool()</code>, <code>*q</code>, <code>value_or(fb)</code></td>
+              <td>Absent &rarr; <code>std::nullopt</code> (succeeds). Present but unparseable &rarr; <code>400</code> (<code>invalid_query_param</code>).</td>
+            </tr>
+            <tr>
+              <td><code>Header&lt;"X-Api-Key"&gt;</code></td>
+              <td><code>has_value()</code>, <code>operator bool()</code>, <code>*h</code>, <code>value_or(fb)</code></td>
+              <td>Never fails; absent header yields <code>std::nullopt</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="returns">
+      <h2>4. Smart Return Types &amp; Response Factories</h2>
+      <p><code>write_handler_result(ctx, res)</code> dispatches return types at compile time with zero runtime RTTI:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Handler Return Type</th><th>HTTP Status &amp; Serialization</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>ApiResponse</code></td><td>Applies custom headers; <code>204</code> with empty body omits <code>Content-Type</code>, else sets status, content type, and body.</td></tr>
+            <tr><td><code>http::HttpResponse</code></td><td>Assigned directly to <code>ctx.response()</code>.</td></tr>
+            <tr><td><code>Result&lt;T&gt;</code></td><td>Variant of <code>T</code> (<code>200 JSON</code>) or <code>ApiResponse</code> (any custom error/status). Implicitly constructs from either.</td></tr>
+            <tr><td><code>std::optional&lt;T&gt;</code></td><td>Recurses on <code>*res</code> if present; automatically writes <code>404 {"error":"not_found"}</code> if <code>std::nullopt</code>.</td></tr>
+            <tr><td><code>goforge::Json</code> / <code>Page&lt;T&gt;</code> / any DTO <code>T</code></td><td><code>200 application/json; charset=utf-8</code>.</td></tr>
+            <tr><td><code>std::string</code> / <code>std::string_view</code> / <code>const char*</code></td><td><code>200 text/plain; charset=utf-8</code> (guards against <code>nullptr</code> <code>const char*</code>).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Helper Factories (in <code>namespace goforge</code>)</h3>
+      <p>
+        <code>ok()</code> (<code>200 {}</code>), <code>ok(payload)</code> (<code>200</code>), <code>created(payload)</code> (<code>201</code>), <code>accepted(payload)</code> (<code>202</code>),
+        <code>no_content()</code> (<code>204</code>), <code>text(str, code=200)</code>, <code>html(str, code=200)</code>,
+        <code>err(status, code, msg)</code>, <code>bad_request(msg)</code> (<code>400</code>), <code>unauthorized(msg)</code> (<code>401</code>),
+        <code>forbidden(msg)</code> (<code>403</code>), <code>not_found(msg)</code> (<code>404</code>), <code>conflict(msg)</code> (<code>409</code>).
+        All return <code>ApiResponse</code> supporting fluent <code>.header("X-Custom", "val")</code>.
+      </p>
+    </section>
+
+    <section id="json">
+      <h2>5. Typed JSON DTOs, <code>std::optional&lt;T&gt;</code> &amp; Automatic Validation</h2>
+      <ul>
+        <li><strong><code>std::optional&lt;T&gt;</code> ADL Support:</strong> Automatically serializes <code>std::nullopt</code> as JSON <code>null</code> and deserializes JSON <code>null</code> back to <code>std::nullopt</code>.</li>
+        <li><strong><code>GOFORGE_JSON_DTO(Type, fields...)</code>:</strong> Strict mapping &mdash; missing JSON keys return <code>400 {"error":"missing_field"}</code>.</li>
+        <li><strong><code>GOFORGE_JSON_DTO_DEFAULT(Type, fields...)</code>:</strong> Partial/PATCH mapping &mdash; omitted JSON keys preserve C++ struct member default initializers.</li>
+        <li><strong><code>ValidatableDto</code> Concept:</strong> Any struct defining <code>std::optional&lt;std::string&gt; validate() const</code> is automatically validated during <code>parse_and_validate_json&lt;T&gt;()</code> / <code>Body&lt;T&gt;</code> / <code>c.bind_json&lt;T&gt;()</code>; returning a message produces <strong><code>422 {"error":"validation_failed","message":"..."}</code></strong>.</li>
+      </ul>
+      <div class="callout warn">
+        <div class="callout-title">Namespace Rule for ADL Macros</div>
+        Always place <code>GOFORGE_JSON_DTO</code> and <code>GOFORGE_JSON_DTO_DEFAULT</code> inside the <strong>same namespace</strong> as your struct so C++ Argument-Dependent Lookup (ADL) finds <code>to_json</code> / <code>from_json</code>.
+      </div>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

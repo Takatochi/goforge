@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dependency Injection (di.hpp) — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Core &amp; Runtime</span> / <strong>01. Dependency Injection</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">include/goforge/di.hpp</span>
+        <span class="badge badge-green">namespace goforge</span>
+        <span class="badge badge-purple">Compile-Time Typed + Build-Time Validation</span>
+        <span class="badge badge-amber">Lock-Free Post-Init Singletons</span>
+      </div>
+      <h1>01. Uber Forge Wire Dependency Injection Container</h1>
+      <p>
+        Compile-time typed service registration and resolution with three lifetimes (<code>Singleton</code>, <code>Transient</code>, <code>Scoped</code>),
+        automatic constructor &amp; factory introspection, fail-fast dependency graph validation (missing services, 3-color DFS cycle chains,
+        captive scope leaks), and dangling-reference protection for <code>Transient</code> services.
+      </p>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">On This Page</div>
+      <ul class="toc-links">
+        <li><a href="#lifetimes">1. Lifetimes &amp; Memory Semantics</a></li>
+        <li><a href="#collection">2. ServiceCollection API</a></li>
+        <li><a href="#provider-scope">3. ServiceProvider &amp; ServiceScope</a></li>
+        <li><a href="#validation">4. Build-Time Graph Validation</a></li>
+        <li><a href="#transient-safety">5. Transient Reference Safety &amp; Pinning</a></li>
+        <li><a href="#internals">6. Concurrency, Atomics &amp; Microsecond Latency</a></li>
+        <li><a href="#errors">7. Exception Reference</a></li>
+      </ul>
+    </div>
+
+    <section id="lifetimes">
+      <h2>1. Lifetimes &amp; Memory Semantics</h2>
+      <p>Every registered service carries a <code>goforge::Lifetime</code> (<code>enum class Lifetime : std::uint8_t</code>) that controls instance creation, caching, thread/routine safety, and deterministic RAII destruction:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Lifetime</th>
+              <th>Storage &amp; Lifetime Scope</th>
+              <th>Resolution Behavior</th>
+              <th>Can Depend On</th>
+              <th>Typical Use Cases</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>Lifetime::Singleton</code></td>
+              <td>Pre-allocated <code>InstanceSlot</code> inside <code>ProviderState</code>; destroyed when last <code>ServiceProvider</code> copy dies.</td>
+              <td>Lazy double-checked initialization (or pre-ready for <code>add_instance</code>). Post-init reads are <strong>100% lock-free</strong> (<code>atomic&lt;bool&gt;::load(acquire)</code>).</td>
+              <td><code>Singleton</code>, <code>Transient</code> (<strong>NOT</strong> <code>Scoped</code> &mdash; rejected by <code>CaptiveDependencyError</code>).</td>
+              <td>DB pools, <code>Router</code>, <code>BladeEngine</code>, <code>MetricsRegistry</code>, <code>Config</code>, stateless repositories.</td>
+            </tr>
+            <tr>
+              <td><code>Lifetime::Scoped</code></td>
+              <td>Per-<code>ServiceScope</code> slot map (created per HTTP request by <code>Router</code>); deterministically destroyed when <code>ServiceScope</code> leaves scope.</td>
+              <td>Requires an active <code>ServiceScope</code> (root <code>ServiceProvider::resolve</code> throws <code>ScopeRequiredError</code>). Cached once per scope.</td>
+              <td><code>Singleton</code>, <code>Scoped</code>, <code>Transient</code>.</td>
+              <td>HTTP controllers, <code>DbContext</code> / Unit of Work, per-request trace IDs, authenticated principal context.</td>
+            </tr>
+            <tr>
+              <td><code>Lifetime::Transient</code></td>
+              <td>No container caching; a fresh <code>std::shared_ptr&lt;T&gt;</code> is constructed on every resolution.</td>
+              <td>Must be resolved via <code>resolve_ptr&lt;T&gt;()</code> or injected into <code>invoke()</code>/handlers (where the container pins the <code>shared_ptr</code> for the call duration). Direct <code>resolve&lt;T&gt;()</code> throws <code>DiError</code>.</td>
+              <td><code>Singleton</code>, <code>Transient</code>, and <code>Scoped</code> (when resolved inside an active scope).</td>
+              <td>Stateful <code>BladeComponent</code> / Livewire pages, correlation tokens, per-use command objects.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid-3">
+        <div class="metric-tile">
+          <div class="m-lbl">Singleton Fast Path</div>
+          <div class="m-val">~15 &ndash; 35 ns</div>
+          <div class="m-sub">Hash lookup + atomic acquire load, zero mutex contention</div>
+        </div>
+        <div class="metric-tile">
+          <div class="m-lbl">Scoped Resolve (Hit)</div>
+          <div class="m-val">~80 &ndash; 140 ns</div>
+          <div class="m-sub">Per-request slot lookup under <code>gorun::Mutex</code></div>
+        </div>
+        <div class="metric-tile">
+          <div class="m-lbl">Build-Time Validation</div>
+          <div class="m-val">O(V + E)</div>
+          <div class="m-sub">3-color DFS cycles + missing deps + captive scope check</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="collection">
+      <h2>2. Complete <code>ServiceCollection</code> Registration API</h2>
+      <p>
+        Services are keyed by <code>std::type_index</code> in <code>std::unordered_map&lt;std::type_index, ServiceDescriptor&gt;</code> using <code>insert_or_assign</code> — meaning <strong>last registration wins</strong> (ideal for overriding concrete services with mocks in unit tests).
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Method Signature</th>
+              <th>Behavior &amp; Requirements</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>add_instance&lt;T&gt;(std::shared_ptr&lt;T&gt; inst)</code></td>
+              <td>Registers a pre-constructed Singleton instance. Pre-sets <code>slot-&gt;ready = true</code>. Throws <code>DiError</code> if <code>inst == nullptr</code>.</td>
+            </tr>
+            <tr>
+              <td><code>add_instance&lt;T&gt;(T&amp;&amp; value)</code></td>
+              <td>Wraps a value (non-<code>shared_ptr</code>) via <code>std::make_shared&lt;std::decay_t&lt;T&gt;&gt;</code> as a pre-ready Singleton.</td>
+            </tr>
+            <tr>
+              <td><code>add_singleton&lt;Impl, Deps...&gt;()</code><br/><code>add_scoped&lt;Impl, Deps...&gt;()</code><br/><code>add_transient&lt;Impl, Deps...&gt;()</code></td>
+              <td>Constructor-injected concrete registration. Each bare type <code>D</code> in <code>Deps...</code> is automatically passed as <code>D&amp;</code> (while <code>const D&amp;</code>, <code>D&amp;</code>, and <code>std::shared_ptr&lt;D&gt;</code> are preserved verbatim via <code>CtorDepParam&lt;D&gt;</code>).</td>
+            </tr>
+            <tr>
+              <td><code>add_singleton_as&lt;Iface, Impl, Deps...&gt;()</code><br/><code>add_scoped_as&lt;Iface, Impl, Deps...&gt;()</code><br/><code>add_transient_as&lt;Iface, Impl, Deps...&gt;()</code></td>
+              <td>Interface-to-implementation binding. Enforced at compile time with <code>requires (!std::is_same_v&lt;Iface, Impl&gt; &amp;&amp; std::is_base_of_v&lt;Iface, Impl&gt;)</code>.</td>
+            </tr>
+            <tr>
+              <td><code>provide(Lifetime, Factory&amp;&amp;)</code><br/><code>add_singleton_factory(Factory&amp;&amp;)</code><br/><code>add_scoped_factory(Factory&amp;&amp;)</code><br/><code>add_transient_factory(Factory&amp;&amp;)</code></td>
+              <td>Auto-introspects factory parameters and return type via <code>FunctionTraits</code> (supports free functions, function pointers, const/mutable/noexcept lambdas). Return types <code>T</code>, <code>std::shared_ptr&lt;T&gt;</code>, and <code>std::unique_ptr&lt;T&gt;</code> are normalized to <code>std::shared_ptr&lt;ServiceType&gt;</code>.</td>
+            </tr>
+            <tr>
+              <td><code>add_factory&lt;ServiceType&gt;(Lifetime, Factory&amp;&amp;)</code></td>
+              <td>Explicitly binds a factory returning a concrete/derived pointer under an interface key <code>ServiceType</code> (used for ISP interface segregation).</td>
+            </tr>
+            <tr>
+              <td><code>has&lt;T&gt;() const noexcept</code></td>
+              <td>Returns <code>true</code> if <code>std::decay_t&lt;T&gt;</code> is currently registered.</td>
+            </tr>
+            <tr>
+              <td><code>build() const -&gt; ServiceProvider</code></td>
+              <td>Runs full graph validation and produces an immutable, copyable <code>ServiceProvider</code> snapshot.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Example: Interface Segregation (Multiple Narrow Interfaces &rarr; One Concrete Store)</h3>
+      <pre><code class="lang-cpp">goforge::ServiceCollection sc;
+sc.add_instance(DbConfig{ .dsn = "sqlite:app.db" });
+
+// 1. Register concrete implementation once as Singleton
+sc.add_singleton&lt;SqlitePaymentStore, const DbConfig&amp;, goforge::BlockingPool&amp;&gt;();
+
+// 2. Expose narrow SOLID interfaces pointing to the exact same Singleton instance
+sc.add_factory&lt;IPaymentRepository&gt;(goforge::Lifetime::Singleton,
+    [](std::shared_ptr&lt;SqlitePaymentStore&gt; s) -&gt; std::shared_ptr&lt;IPaymentRepository&gt; { return s; });
+sc.add_factory&lt;ILedgerQueryRepository&gt;(goforge::Lifetime::Singleton,
+    [](std::shared_ptr&lt;SqlitePaymentStore&gt; s) -&gt; std::shared_ptr&lt;ILedgerQueryRepository&gt; { return s; });
+
+// 3. Per-request Scoped controller + Transient Livewire page
+sc.add_scoped&lt;PaymentController, IPaymentRepository&amp;&gt;();
+sc.add_transient&lt;DashboardComponent, ILedgerQueryRepository&amp;&gt;();
+
+goforge::ServiceProvider sp = sc.build();</code></pre>
+    </section>
+
+    <section id="provider-scope">
+      <h2>3. <code>ServiceProvider</code> &amp; <code>ServiceScope</code> API</h2>
+      <p>
+        <code>ServiceProvider</code> is cheap to copy (holds <code>std::shared_ptr&lt;const ProviderState&gt;</code>).
+        A default-constructed <code>ServiceProvider</code> safely throws <code>ServiceNotFoundError</code> on resolve (guarded against null state dereference).
+        <code>ServiceScope</code> is non-copyable and non-movable; when destroyed, every <code>Scoped</code> service created within it is deterministically destroyed via RAII.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Type &amp; Method</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>sp.contains&lt;T&gt;() const noexcept</code></td>
+              <td>Checks whether <code>T</code> is registered in the built provider.</td>
+            </tr>
+            <tr>
+              <td><code>sp.service_count() const noexcept</code></td>
+              <td>Returns total registered descriptors.</td>
+            </tr>
+            <tr>
+              <td><code>sp.resolve_ptr&lt;T&gt;()</code> / <code>scope.resolve_ptr&lt;T&gt;()</code></td>
+              <td>Returns <code>std::shared_ptr&lt;std::remove_cv_t&lt;T&gt;&gt;</code>. Safe for <strong>all three lifetimes</strong> including <code>Transient</code>.</td>
+            </tr>
+            <tr>
+              <td><code>sp.resolve&lt;T&gt;()</code> / <code>scope.resolve&lt;T&gt;()</code></td>
+              <td>Returns <code>T&amp;</code>. Safe for <code>Singleton</code> (and <code>Scoped</code> inside a <code>ServiceScope</code>). Throws <code>DiError</code> for <code>Transient</code>.</td>
+            </tr>
+            <tr>
+              <td><code>sp.create_scope() noexcept</code></td>
+              <td>Creates an isolated <code>ServiceScope</code> bound to <code>sp</code>.</td>
+            </tr>
+            <tr>
+              <td><code>sp.invoke(fn)</code> / <code>scope.invoke(fn)</code></td>
+              <td>Introspects <code>fn</code>'s parameters, resolves each dependency (auto-injecting <code>ServiceProvider&amp;</code> and <code>ServiceScope&amp;</code> without registration), pins all <code>Transient</code> references for the duration of the call, and forwards the return value.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="validation">
+      <h2>4. Fail-Fast Build-Time Graph Validation</h2>
+      <p><code>ServiceCollection::build()</code> executes three deterministic O(V + E) graph passes before a single user constructor runs:</p>
+      <ol>
+        <li><strong>Missing Dependency Pass:</strong> Verifies every parameter of every registered constructor/factory exists in the collection (skipping self-injected <code>ServiceProvider&amp;</code> and <code>ServiceScope&amp;</code>). Throws <code>ServiceNotFoundError</code> naming both the dependent and the missing service.</li>
+        <li><strong>3-Color DFS Cycle Detection:</strong> Marks nodes <code>0</code> (unvisited), <code>1</code> (visiting/on-stack), and <code>2</code> (visited). If a back-edge hits a <code>1</code> node, reconstructs and throws <code>CircularDependencyError</code> with the exact loop chain: <code>A -&gt; B -&gt; C -&gt; A</code>.</li>
+        <li><strong>Transitive Captive-Scope Check:</strong> Runs iterative DFS from every <code>Lifetime::Singleton</code> root. If any direct or transitive dependency has <code>Lifetime::Scoped</code>, throws <code>CaptiveDependencyError</code> &mdash; preventing a per-request <code>DbContext</code> or trace object from leaking permanently inside a Singleton.</li>
+      </ol>
+      <div class="callout info">
+        <div class="callout-title">Compiler-Extracted Type Names (Zero RTTI Demangling Overhead)</div>
+        Human-readable C++ type names in error messages are extracted at compile time via <code>__PRETTY_FUNCTION__</code> (GCC/Clang) or <code>__FUNCSIG__</code> (MSVC), with fallback to <code>typeid(T).name()</code>.
+      </div>
+    </section>
+
+    <section id="transient-safety">
+      <h2>5. Transient Reference Safety &amp; Call-Duration Pinning</h2>
+      <div class="callout warn">
+        <div class="callout-title">Why <code>resolve&lt;TransientT&gt;()</code> Throws <code>DiError</code></div>
+        Because <code>Transient</code> objects are not cached inside the container, returning a raw <code>T&amp;</code> from <code>resolve&lt;T&gt;()</code> would drop the temporary <code>std::shared_ptr&lt;T&gt;</code> immediately on return, creating a dangling reference (use-after-free).
+      </div>
+      <ul>
+        <li><strong>Direct resolution:</strong> Always call <code>auto ptr = sp.resolve_ptr&lt;MyTransient&gt;();</code> (or <code>scope.resolve_ptr&lt;MyTransient&gt;()</code>).</li>
+        <li><strong>Inside <code>invoke()</code> &amp; <code>Router</code> handlers:</strong> You <em>can</em> take <code>MyTransient&amp;</code> as a parameter! The container appends every resolved <code>std::shared_ptr&lt;void&gt;</code> into a stack-local <code>pins</code> vector before invoking your callable, guaranteeing the instance outlives the entire function call.</li>
+        <li><strong>Value-copy parameters:</strong> Taking a bare value <code>MyConfig cfg</code> is allowed if <code>MyConfig</code> is copy-constructible (enforced via <code>static_assert</code>); otherwise take <code>const T&amp;</code>, <code>T&amp;</code>, or <code>std::shared_ptr&lt;T&gt;</code>.</li>
+      </ul>
+    </section>
+
+    <section id="internals">
+      <h2>6. Concurrency, Atomics &amp; Lock-Free Internals</h2>
+      <p>Every Singleton and Scoped slot uses a double-checked initialization state machine built specifically for <code>gorun</code> M:N green threads:</p>
+      <pre><code class="lang-cpp">// Inside InstanceSlot (simplified):
+// Fast path (99.999% of calls): ZERO mutex lock, ZERO syscall!
+if (slot.ready.load(std::memory_order_acquire)) {
+    return slot.instance;
+}
+// Slow path (first construction only): parks green routine on gorun::Mutex, never blocks OS workers!
+std::lock_guard lk(slot.init_mtx);
+if (!slot.ready.load(std::memory_order_relaxed)) {
+    slot.instance = descriptor.factory(provider, scope);
+    if (!slot.instance) throw DiError("Factory returned nullptr...");
+    slot.ready.store(true, std::memory_order_release);
+}
+return slot.instance;</code></pre>
+      <div class="callout perf">
+        <div class="callout-title">Zero OS Thread Blocking During Lazy Factory Execution</div>
+        Because <code>InstanceSlot::init_mtx</code> and <code>ServiceScope::slots_mtx_</code> use <code>gorun::Mutex</code> (instead of <code>std::mutex</code>), if 500 concurrent green routines resolve the same lazy Singleton simultaneously while its factory is connecting to a DB or reading config, the 499 waiting green routines park cleanly in the <code>gorun</code> scheduler without stalling a single OS worker thread.
+      </div>
+    </section>
+
+    <section id="errors">
+      <h2>7. Complete Exception Reference</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Exception Class</th>
+              <th>Parent</th>
+              <th>When Thrown</th>
+              <th>Message Format</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>DiError</code></td>
+              <td><code>std::runtime_error</code></td>
+              <td>Factory returns <code>nullptr</code>; <code>add_instance(nullptr)</code>; calling <code>resolve&lt;T&gt;()</code> on a <code>Transient</code> service.</td>
+              <td><code>"Cannot resolve Transient service '&lt;T&gt;' by reference... Use resolve_ptr&lt;T&gt;() instead."</code></td>
+            </tr>
+            <tr>
+              <td><code>ServiceNotFoundError</code></td>
+              <td><code>DiError</code></td>
+              <td>Unregistered type requested at runtime, missing dependency detected in <code>build()</code>, or resolving on default-constructed <code>ServiceProvider</code>.</td>
+              <td><code>"Service not registered: &lt;T&gt;"</code> / <code>"Missing dependency: service '&lt;A&gt;' requires unregistered service '&lt;B&gt;'."</code></td>
+            </tr>
+            <tr>
+              <td><code>CircularDependencyError</code></td>
+              <td><code>DiError</code></td>
+              <td>Any cycle in constructor/factory dependencies during <code>build()</code>.</td>
+              <td><code>"Circular dependency detected: &lt;A&gt; -&gt; ... -&gt; &lt;A&gt;"</code></td>
+            </tr>
+            <tr>
+              <td><code>CaptiveDependencyError</code></td>
+              <td><code>DiError</code></td>
+              <td>A <code>Singleton</code> depends (directly or transitively) on a <code>Scoped</code> service during <code>build()</code>.</td>
+              <td><code>"Captive dependency detected: Singleton '&lt;S&gt;' cannot depend on Scoped service '&lt;C&gt;'."</code></td>
+            </tr>
+            <tr>
+              <td><code>ScopeRequiredError</code></td>
+              <td><code>DiError</code></td>
+              <td>Resolving a <code>Scoped</code> service or injecting <code>ServiceScope&amp;</code> from the root <code>ServiceProvider</code> without <code>create_scope()</code>.</td>
+              <td><code>"Cannot resolve Scoped service '&lt;T&gt;' from root ServiceProvider without an active ServiceScope..."</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>

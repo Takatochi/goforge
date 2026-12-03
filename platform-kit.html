@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Platform Kit: Security, EventBus, Cache &amp; Scheduler — goforge v1.0.0 Docs</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./docs.css" />
+  <script defer src="./docs.js"></script>
+</head>
+<body>
+  <aside id="gf-sidebar" class="sidebar"></aside>
+
+  <main class="content">
+    <div class="breadcrumb"><a href="./index.html">goforge v1.0.0</a> / <span>Core &amp; Runtime</span> / <strong>Platform Kit (Crypto, Bus, Cache, Scheduler)</strong></div>
+
+    <div class="page-hero">
+      <div class="badges">
+        <span class="badge">security/crypto.hpp</span>
+        <span class="badge">event_bus.hpp</span>
+        <span class="badge">cache.hpp</span>
+        <span class="badge">scheduler.hpp</span>
+        <span class="badge badge-green">Zero External Crypto Dependencies</span>
+      </div>
+      <h1>Forge Platform Kit: Crypto/JWT, EventBus, Cache &amp; Scheduler</h1>
+      <p>
+        Four zero-dependency C++20 production building blocks engineered natively for <code>gorun</code> green threads:
+        pure C++20 SHA-256/HMAC/HS256 JWT &amp; CSRF, a typed fiber-backed Pub/Sub <code>EventBus</code>,
+        an O(1) LRU + TTL <code>MemoryCache</code>, and a graceful cancellable <code>Scheduler</code>.
+      </p>
+    </div>
+
+    <section id="security-kit">
+      <h2>1. Forge Security Kit (<code>goforge::security</code>)</h2>
+      <p>Zero OpenSSL dependency &mdash; pure standard C++20 FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, RFC 4648 Base64URL, constant-time comparison, purpose-isolated HS256 JWTs, and CSRF protection:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Symbol</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>sha256_bytes(sv)</code> / <code>sha256_hex(sv)</code></td><td>FIPS 180-4 SHA-256 digest (32 raw bytes or 64-char lowercase hex).</td></tr>
+            <tr><td><code>hmac_sha256_bytes(k, data)</code> / <code>hmac_sha256_hex(k, data)</code></td><td>RFC 2104 HMAC-SHA256 authentication tag.</td></tr>
+            <tr><td><code>constant_time_equal(a, b)</code></td><td>Timing-attack-resistant byte comparison with no early mismatch short-circuit.</td></tr>
+            <tr><td><code>verify_hmac_signature(secret, payload, provided, "sha256=")</code></td><td>Constant-time webhook signature verification.</td></tr>
+            <tr><td><code>base64url_encode(sv)</code> / <code>base64url_decode(sv)</code></td><td>RFC 4648 URL-safe Base64 without padding.</td></tr>
+            <tr><td><code>JwtEngine(Secret)</code></td><td><code>issue(JwtClaims, ttl)</code>, <code>verify(token, expected_purpose)</code>, and <code>bearer_middleware(expected_purpose, required_role)</code> (<code>401</code> on bad/expired/wrong-purpose token, <code>403</code> on role mismatch; sets <code>auth_subject</code>, <code>auth_role</code>, <code>auth_claims</code>).</td></tr>
+            <tr><td><code>CsrfGuard(Secret)</code></td><td><code>generate(sid)</code>, <code>verify(sid, tok)</code>, and <code>middleware("sid", "X-CSRF-Token")</code> rejecting mutating requests lacking valid CSRF token with <code>403</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <pre><code class="lang-cpp">goforge::security::JwtEngine jwt(cfg.get_secret("security.jwt_secret"));
+auto token = jwt.issue({.sub = "usr_42", .purpose = "api_access", .role = "admin"}, std::chrono::hours(1));
+
+auto api = app.group("/api/v1/admin");
+api.use(jwt.bearer_middleware(/*expected_purpose=*/"api_access", /*required_role=*/"admin"));</code></pre>
+    </section>
+
+    <section id="event-bus">
+      <h2>2. Forge Bus &mdash; Fiber-Backed Pub/Sub (<code>goforge::bus::EventBus</code>)</h2>
+      <p>Accessible directly via <code>app.events()</code> and auto-registered in DI + <code>Lifecycle</code>. Uses a bounded <code>gorun::Channel</code> worker so publishers never stall on slow subscribers, isolates subscriber exceptions, and drains every queued event deterministically on <code>stop()</code>:</p>
+      <pre><code class="lang-cpp">struct OrderCreated { std::int64_t id; std::int64_t cents; };
+
+auto sub_id = app.events().subscribe&lt;OrderCreated&gt;([&amp;](const OrderCreated&amp; ev) {
+    app.logger().info("order_created", {{"id", std::to_string(ev.id)}});
+});
+app.events().subscribe_topic("webhooks.outbox", [](const goforge::Json&amp; payload) {
+    // Runs on EventBus green routine
+});
+
+// Inside any HTTP handler (EventBus&amp; auto-injected by DI):
+eb.publish(OrderCreated{101, 4999});
+eb.publish_topic("webhooks.outbox", goforge::H{{"order_id", 101}});</code></pre>
+    </section>
+
+    <section id="cache">
+      <h2>3. Forge Cache &mdash; O(1) LRU + TTL (<code>goforge::cache::MemoryCache</code>)</h2>
+      <p>Built on <code>std::list</code> + <code>std::unordered_map</code> under cooperative <code>gorun::Mutex</code> (zero OS-thread blocking). <code>WebApp</code> provides a built-in <code>cache::JsonCache</code> via <code>app.cache()</code> and DI:</p>
+      <pre><code class="lang-cpp">auto result = app.cache().get_or_set("pricing:plan_pro", [&amp;]() {
+    return goforge::H{{"usd", 49}, {"currency", "USD"}};
+}, std::chrono::seconds(60));
+
+// Metrics: app.cache().hits(), misses(), evictions(), hit_rate(), purge_expired()</code></pre>
+    </section>
+
+    <section id="scheduler">
+      <h2>4. Forge Scheduler &mdash; Graceful Periodic Jobs (<code>goforge::sched::Scheduler</code>)</h2>
+      <p>Each job runs in its own tracked <code>gorun</code> green routine via <code>gorun::select(on_timeout(interval), ctx.on_done(...))</code>, isolating panics and stopping in &lt;1 ms on shutdown:</p>
+      <pre><code class="lang-cpp">app.every(std::chrono::seconds(30), "purge-cache", [&amp;app](gorun::Context) {
+    app.cache().purge_expired();
+}, /*run_immediately=*/false);
+
+// Inspect live job health: for (const auto&amp; st : app.scheduler().stats()) { st.runs, st.failures, st.last_duration_us }</code></pre>
+    </section>
+
+    <nav id="gf-page-nav" class="page-nav"></nav>
+    <footer>
+      <div><strong>goforge v1.0.0</strong> &bull; Created by Artur Havor &bull; Apache-2.0</div>
+      <div><a href="./index.html">Home</a> &bull; <a href="./security.html">Security Guide</a> &bull; <a href="https://github.com/Takatochi/goforge">GitHub</a></div>
+    </footer>
+  </main>
+</body>
+</html>
